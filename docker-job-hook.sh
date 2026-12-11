@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Job hook for DOCKER_PRUNE_AFTER_JOB=1 (DOCKER_MODE=socket).
+# Job hook for DOCKER_PRUNE_AFTER_JOB=1 (DOCKER_MODE=socket or dind).
 #
 # The runner calls hooks without arguments, through ACTIONS_RUNNER_HOOK_JOB_STARTED
 # and ACTIONS_RUNNER_HOOK_JOB_COMPLETED (set by entrypoint.sh), as the runner
@@ -14,7 +14,8 @@
 # Only what was created during the job is removed, so containers that were
 # already running on the host are left alone. With several runners sharing
 # one Docker daemon, a job's cleanup can also remove what another runner's
-# job created at the same time: use one runner per Docker host with this.
+# job created at the same time: use one runner per Docker host with this
+# (with dind: one runner per sidecar).
 #
 # A hook failure would fail the job, so this script always exits 0.
 set -uo pipefail

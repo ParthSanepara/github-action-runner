@@ -1,0 +1,46 @@
+# DOCKER_MODE=dind: jobs use a Docker daemon of their own in a docker:dind
+# sidecar instead of the host's daemon. Use on top of docker-compose.yml:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dind.yml up -d
+#
+# The sidecar is privileged. It keeps jobs away from the host's daemon and
+# from the runner container, but it is not a security boundary: trusted
+# workflows only (see "Docker in workflows" in README).
+#
+# One sidecar serves every runner of this project, so `--scale runner=N`
+# shares it (and DOCKER_PRUNE_AFTER_JOB is then unsafe). For several runners
+# with a daemon each, start one project per runner:
+#   docker compose -p runner-1 -f docker-compose.yml -f docker-compose.dind.yml up -d
+#   docker compose -p runner-2 -f docker-compose.yml -f docker-compose.dind.yml up -d
+services:
+  runner:
+    depends_on: [docker]
+    environment:
+      DOCKER_MODE: dind
+      DOCKER_HOST: tcp://docker:2376
+      DOCKER_WAIT_TIMEOUT: ${DOCKER_WAIT_TIMEOUT:-60}
+      # The sidecar's daemon belongs to this runner alone, so cleaning up
+      # after each job is safe; on by default here.
+      DOCKER_PRUNE_AFTER_JOB: ${DOCKER_PRUNE_AFTER_JOB:-1}
+      # Bind mounts in jobs are resolved by the sidecar, so the work
+      # directory is a volume at the same path in both containers.
+      RUNNER_WORKDIR: /runner-work
+    volumes:
+      - dind-certs:/certs:ro       # client certificates in /certs/client
+      - runner-work:/runner-work
+
+  docker:
+    image: docker:dind
+    privileged: true
+    restart: always
+    environment:
+      DOCKER_TLS_CERTDIR: /certs   # generate TLS certificates; daemon on :2376
+    volumes:
+      - dind-certs:/certs
+      - runner-work:/runner-work
+      - dind-data:/var/lib/docker  # image cache, kept across restarts
+
+volumes:
+  dind-certs:
+  runner-work:
+  dind-data:

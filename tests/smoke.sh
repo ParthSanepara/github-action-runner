@@ -80,7 +80,11 @@ expect_error "repo given as URL" "must be 'owner/repo'" -e RUNNER_TOKEN=y -e GIT
 expect_error "invalid org" "must be an organization name" -e RUNNER_TOKEN=y -e GITHUB_ORG=-bad
 expect_error "invalid RUNNER_SUDO" "RUNNER_SUDO must be 0 or 1" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e RUNNER_SUDO=yes
 expect_error "invalid RUNNER_EPHEMERAL" "RUNNER_EPHEMERAL must be 0 or 1" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e RUNNER_EPHEMERAL=no
-expect_error "invalid DOCKER_MODE" "DOCKER_MODE must be 'none' or 'socket'" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind
+expect_error "invalid DOCKER_MODE" "DOCKER_MODE must be 'none', 'socket' or 'dind'" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=podman
+expect_error "dind mode without DOCKER_HOST" "DOCKER_MODE=dind needs DOCKER_HOST" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind
+expect_error "dind mode with a unix DOCKER_HOST" "DOCKER_HOST must be tcp://host:port" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind -e DOCKER_HOST=unix:///var/run/docker.sock
+expect_error "dind mode, invalid DOCKER_WAIT_TIMEOUT" "DOCKER_WAIT_TIMEOUT must be a number" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind -e DOCKER_HOST=tcp://docker:2376 -e DOCKER_WAIT_TIMEOUT=soon
+expect_error "dind mode, no daemon" "did not answer within 2s" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind -e DOCKER_HOST=tcp://127.0.0.1:2376 -e DOCKER_WAIT_TIMEOUT=2
 expect_error "socket mode without socket" "/var/run/docker.sock is not mounted" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=socket
 expect_error "prune without socket mode" "DOCKER_PRUNE_AFTER_JOB=1 needs DOCKER_MODE=socket" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_PRUNE_AFTER_JOB=1
 
@@ -257,6 +261,36 @@ else
     check "prune: job's volume removed" bash -c "! docker volume inspect '${PREFIX}-vol' >/dev/null 2>&1"
     check "prune: container from before the job is kept" docker inspect "${PREFIX}-keep" >/dev/null
     check "socket mode: no unexpected errors" lacks "unexpected failure" "${logs}"
+fi
+
+# ---------------------------------------------------------------------------
+echo "== Docker-in-Docker mode (stub runner, docker:dind sidecar)"
+if [[ ! -S /var/run/docker.sock ]]; then
+    echo "  skip /var/run/docker.sock not available"
+else
+    net="${PREFIX}-dindnet"
+    docker network create "${net}" >/dev/null
+    # Same volumes as docker-compose.dind.yml: TLS certificates and a work
+    # directory at the same path in the runner and the sidecar.
+    docker run -d --privileged --name "${PREFIX}-dind" --network "${net}" --network-alias docker \
+        -e DOCKER_TLS_CERTDIR=/certs -v "${PREFIX}-certs:/certs" -v "${PREFIX}-work:/runner-work" \
+        docker:dind >/dev/null
+    # The job writes a file in the work directory and reads it back through a
+    # bind mount in a container on the sidecar: proves the same-path setup.
+    c="${PREFIX}-dindrun"
+    start_stub "${c}" --network "${net}" -e DOCKER_MODE=dind -e DOCKER_HOST=tcp://docker:2376 \
+        -v "${PREFIX}-certs:/certs:ro" -v "${PREFIX}-work:/runner-work" -e RUNNER_WORKDIR=/runner-work \
+        -e DOCKER_PRUNE_AFTER_JOB=1 -e FAKE_JOB=1 \
+        -e FAKE_JOB_SCRIPT="echo same-path-ok > /runner-work/probe && docker run --rm -v /runner-work:/w busybox:stable cat /w/probe && docker run -d --name dind-jobctr busybox:stable sleep 300 >/dev/null && echo \"certkey: \$(stat -c '%U %a' \"\${DOCKER_CERT_PATH}/key.pem\")\""
+    wait_for_log "${c}" "job done" 120 >/dev/null
+    logs="$(docker logs "${c}" 2>&1)"
+    check "dind: daemon found over TLS" grep -q "waiting up to 60s for the Docker daemon at tcp://docker:2376 (with TLS)" <<<"${logs}"
+    check "dind: runner reports the sidecar's daemon" grep -q "using the Docker daemon .* at tcp://docker:2376" <<<"${logs}"
+    check "dind: bind mounts from the work directory reach job containers" grep -q "^same-path-ok" <<<"${logs}"
+    check "dind: prune removes the job's container" grep -q "Removed 1 containers" <<<"${logs}"
+    check "dind: job containers run on the sidecar, not the host" bash -c "! docker inspect dind-jobctr >/dev/null 2>&1"
+    check "dind: client key copied for the runner user only (mode 600)" grep -q "^certkey: runner 600" <<<"${logs}"
+    check "dind: no unexpected errors" lacks "unexpected failure" "${logs}"
 fi
 
 docker rmi -f "${STUB_IMAGE}" >/dev/null 2>&1
