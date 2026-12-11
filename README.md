@@ -24,6 +24,7 @@ You don't need to build anything — just pull the published image.
 Use one of:
 
 - **GitHub PAT (recommended)** — classic PAT with `repo` scope (repo runner) or `admin:org` (org runner). Auto-renews on every container restart.
+- **GitHub App** — an app you own, installed on the repo or org, with repository permission **Administration: read & write** (repo runner) or organization permission **Self-hosted runners: read & write** (org runner). Not tied to a person's account; each token the container uses lasts 1 hour. See [GitHub App auth](#github-app-auth).
 - **Registration token** — one-shot, from your repo/org → **Settings → Actions → Runners → New runner**. Expires in ~1 hour.
 
 ### 2. Run it
@@ -93,13 +94,20 @@ docker pull ghcr.io/parthsanepara/github-action-runner:1.0.0
 
 Tags follow the **image release version**, not the underlying actions/runner version. Each [GitHub Release](https://github.com/parthsanepara/github-action-runner/releases) lists the bundled actions/runner version and the image digest; inside an image, it is in the `RUNNER_VERSION` environment variable.
 
+**Development builds:** `ghcr.io/parthsanepara/github-action-runner:edge` follows `develop` (rebuilt after CI passes on each push), and `:sha-<short>` pins one of those builds. They are for trying changes before a release; use a version tag in production.
+
 ## Verifying images
 
-Released images are signed with [cosign](https://github.com/sigstore/cosign) (keyless, from the Release workflow on `main`) and carry an SBOM and SLSA provenance attestation. Signatures use cosign v3's bundle format, so verify with **cosign v3 or newer**:
+Released images are signed with [cosign](https://github.com/sigstore/cosign) (keyless, from the Release workflow, run on `main` or on a release tag) and carry an SBOM and SLSA provenance attestation. Signatures use cosign v3's bundle format, so verify with **cosign v3 or newer**:
 
 ```bash
 cosign verify ghcr.io/parthsanepara/github-action-runner:1.0.0 \
-  --certificate-identity https://github.com/ParthSanepara/github-action-runner/.github/workflows/release.yml@refs/heads/main \
+  --certificate-identity-regexp '^https://github.com/ParthSanepara/github-action-runner/\.github/workflows/release\.yml@refs/(heads/main|tags/v[0-9].*)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+# :edge images are signed by the Edge workflow on develop
+cosign verify ghcr.io/parthsanepara/github-action-runner:edge \
+  --certificate-identity https://github.com/ParthSanepara/github-action-runner/.github/workflows/edge.yml@refs/heads/develop \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
 # SBOM (SPDX) of the amd64 image
@@ -125,6 +133,9 @@ All settings are environment variables.
 |----------|----------|---------|-------|
 | `GITHUB_PAT` | one of | — | PAT — auto-renews registration token each restart. |
 | `GITHUB_PAT_FILE` | one of | — | Path to a file holding the PAT (Docker secret). Make it readable by root only. |
+| `GITHUB_APP_ID` | one of | — | GitHub App ID (or Client ID). Needs `GITHUB_APP_PRIVATE_KEY_FILE`. See [GitHub App auth](#github-app-auth). |
+| `GITHUB_APP_PRIVATE_KEY_FILE` | with app | — | Path to the app's private key (`.pem`). Make it readable by root only. |
+| `GITHUB_APP_INSTALLATION_ID` | no | looked up | The app's installation ID on the repo/org. Looked up from `GITHUB_REPOSITORY` / `GITHUB_ORG` when not set. |
 | `RUNNER_TOKEN` | one of | — | One-shot registration token from GitHub UI. |
 | `GITHUB_REPOSITORY` | one of | — | `owner/repo` for a repo-scoped runner. |
 | `GITHUB_ORG` | one of | — | Org slug for an org-scoped runner. |
@@ -132,7 +143,7 @@ All settings are environment variables.
 | `RUNNER_LABELS` | no | `self-hosted,linux` | Comma-separated extras, e.g. `gpu,large`. |
 | `RUNNER_GROUP` | no | — | Org runner group (org scope only). |
 | `RUNNER_WORKDIR` | no | `_work` | Job checkout directory inside the container. Absolute paths are created for you. |
-| `RUNNER_SUDO` | no | `1` | `1`: jobs get passwordless sudo. `0`: no sudo, and jobs cannot read the PAT (see [Security](#security)). |
+| `RUNNER_SUDO` | no | `1` | `1`: jobs get passwordless sudo. `0`: no sudo, and jobs cannot read the PAT or app key (see [Security](#security)). |
 | `RUNNER_EPHEMERAL` | no | `1` | `1`: one job per registration, clean state every job. `0`: persistent runner that keeps its work directory and tool caches (uv, Node, npm) between jobs. |
 | `RUNNER_DISABLE_UPDATE` | no | `0` | `1`: pass `--disableupdate`, so the runner never downloads a newer version at runtime. GitHub refuses jobs once the bundled version is too old; keep the image current. |
 | `DOCKER_MODE` | no | `none` | `socket`: jobs use the host's Docker daemon through a mounted `/var/run/docker.sock`. `dind`: jobs use a `docker:dind` sidecar at `DOCKER_HOST` (see [Docker in workflows](#docker-in-workflows)). |
@@ -144,13 +155,39 @@ All settings are environment variables.
 ### Tools in the image
 
 From Ubuntu 24.04 LTS: `git`, `curl`, `jq`, `python3` (+ `pip`, `venv`), `build-essential` (gcc, make), `openssl`, `xz-utils`, `gnupg`, `zip`/`unzip`, `sudo`. From the vendors' stable channels: Docker CLI with the `compose` and `buildx` plugins, and GitHub CLI (`gh`).
+
+### GitHub App auth
+
+A GitHub App replaces the long-lived PAT tied to one person's account. The container signs a JWT with the app's private key, exchanges it for an installation token (valid 1 hour, limited to runner administration and, for a repo runner, to that one repository), and mints the registration and removal tokens with it.
+
+1. **Settings → Developer settings → GitHub Apps → New GitHub App** (under the org for org runners). No webhook or callback URL is needed.
+2. Permissions: repository **Administration: Read and write** (repo runner) or organization **Self-hosted runners: Read and write** (org runner).
+3. Generate a private key (`.pem`) and note the **App ID**.
+4. **Install App** on the repository or organization.
+
+```yaml
+services:
+  runner:
+    image: ghcr.io/parthsanepara/github-action-runner:latest
+    restart: always
+    environment:
+      GITHUB_APP_ID: "123456"
+      GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/gh_app_key
+      GITHUB_ORG: my-org
+    secrets: [gh_app_key]
+secrets:
+  gh_app_key:
+    file: ./gh_app_key.pem   # sudo chown root:root gh_app_key.pem && sudo chmod 600 gh_app_key.pem
+```
+
 ## Security
 
-The container starts as root under [tini](https://github.com/krallin/tini), mints a registration token with the PAT, and then runs the runner and every job as the unprivileged `runner` user with `GITHUB_PAT`, `GITHUB_PAT_FILE` and `RUNNER_TOKEN` removed from its environment. The PAT is passed to `curl` on stdin, never on a command line.
+The container starts as root under [tini](https://github.com/krallin/tini), mints a registration token with the PAT or GitHub App, and then runs the runner and every job as the unprivileged `runner` user with `GITHUB_PAT`, `GITHUB_PAT_FILE`, `GITHUB_APP_PRIVATE_KEY_FILE` and `RUNNER_TOKEN` removed from its environment. Credentials are passed to `curl` on stdin, never on a command line.
 
 - **`RUNNER_SUDO=1` (default):** jobs can `sudo`, which makes them root in the container, and root can read the PAT (for example from `/proc/1/environ`). Use this only where you trust every workflow that can run on the runner.
 - **`RUNNER_SUDO=0`:** jobs cannot read the PAT. Recommended for public repositories, where pull requests from forks can run code on your runner.
-- With `GITHUB_PAT_FILE`, keep the file on the host owned by root with mode `600`; the container warns at start if the `runner` user can read it.
+- With `GITHUB_PAT_FILE` or `GITHUB_APP_PRIVATE_KEY_FILE`, keep the file on the host owned by root with mode `600`; the container warns at start if the `runner` user can read it. With `RUNNER_SUDO=1`, jobs can still read it as root.
+- A GitHub App limits what a leaked credential exposes: the private key can only act as the app (runner administration on the repos or org it is installed on), and the installation tokens the container mints expire after an hour.
 - A one-shot `RUNNER_TOKEN` stays in the entrypoint's memory for deregistration; it expires after about an hour.
 
 ## Docker in workflows
@@ -256,15 +293,21 @@ See [DEPLOYMENT.md](./DEPLOYMENT.md) for the full local-dev workflow and [`.env.
 
 ## Releasing
 
-Releases are cut from `main` only: merge `develop` into `main` with a PR, then go to **Actions → Release → Run workflow**, choose `main` and supply a semver version. The workflow:
+Releases are cut from `main` only. Merge `develop` into `main` with a PR, then either:
+
+- **push a tag** on `main`: `git checkout main && git pull && git tag v1.2.0 && git push origin v1.2.0`. The version comes from the tag; both registries, both platforms, and `:latest` unless it is a pre-release (`v1.2.0-rc1`). A tag on a commit that is not on `main` fails the run; or
+- go to **Actions → Release → Run workflow**, choose `main` and supply a semver version (this also lets you pick registries, platforms and `:latest`).
+
+The workflow:
 
 1. scans the image with Trivy, and fails on fixable CRITICAL/HIGH vulnerabilities in OS packages (vulnerabilities in libraries bundled with actions/runner are reported in the run summary; only a runner bump fixes them),
 2. builds and pushes `linux/amd64` + `linux/arm64` to both registries with SBOM and provenance attestations,
 3. signs the images with cosign,
 4. syncs this README to Docker Hub,
-5. creates the `v<version>` tag and a GitHub Release.
+5. creates the GitHub Release (and the `v<version>` tag, when run by hand),
+6. opens a PR that merges `main` back into `develop`, so release-time changes and hotfixes are not lost. Merge it with a merge commit.
 
-It refuses to run from any other branch, except with **dry run** checked: that builds and scans on any branch and publishes nothing.
+Run by hand, it refuses any branch other than `main`, except with **dry run** checked: that builds and scans on any branch and publishes nothing.
 
 ### Keeping dependencies current
 
@@ -282,8 +325,11 @@ Contributions are welcome! A few ground rules:
 | `main` | Released code only. Every release is cut from `main`. |
 | `develop` | Integration branch. All feature and fix PRs target `develop`. |
 | `fix/…`, `feat/…`, `docs/…` | Your work, branched from `develop`. |
+| `hotfix/…` | Urgent fix for a release, branched from `main`. |
 
-When `develop` is stable, it is merged into `main` with a PR, and the **Release** workflow is run on `main`.
+When `develop` is stable, it is merged into `main` with a PR, and a release is cut from `main` (see [Releasing](#releasing)).
+
+**Hotfixes:** branch `hotfix/…` from `main`, open the PR against `main`, release from `main` (e.g. `v1.2.1`), then merge the back-merge PR the Release workflow opens, so the fix reaches `develop`.
 
 1. **Open an issue first** for anything non-trivial (new feature, behavior change, base-image bump) — saves rework if the approach needs discussion.
 2. **Branch from `develop` and open the PR against `develop`.** Keep diffs focused; refactors belong in their own PR. CI (lint, amd64 + arm64 build, smoke tests) must pass.

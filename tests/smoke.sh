@@ -66,7 +66,12 @@ expect_error() {
     fi
 }
 expect_error "no auth" "Set either GITHUB_PAT" -e GITHUB_REPOSITORY=a/b
-expect_error "PAT and RUNNER_TOKEN" "not both" -e GITHUB_PAT=x -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b
+expect_error "PAT and RUNNER_TOKEN" "Set only one auth method (got GITHUB_PAT and RUNNER_TOKEN)" -e GITHUB_PAT=x -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b
+expect_error "app ID without key file" "needs both GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY_FILE" -e GITHUB_APP_ID=1 -e GITHUB_REPOSITORY=a/b
+expect_error "invalid app ID" "GITHUB_APP_ID must be the app's numeric App ID or its Client ID" -e GITHUB_APP_ID=my-app -e GITHUB_APP_PRIVATE_KEY_FILE=/etc/hostname -e GITHUB_REPOSITORY=a/b
+expect_error "invalid installation ID" "GITHUB_APP_INSTALLATION_ID must be numeric" -e GITHUB_APP_ID=1 -e GITHUB_APP_INSTALLATION_ID=x -e GITHUB_APP_PRIVATE_KEY_FILE=/etc/hostname -e GITHUB_REPOSITORY=a/b
+expect_error "missing app key file" "does not exist or is not readable" -e GITHUB_APP_ID=1 -e GITHUB_APP_PRIVATE_KEY_FILE=/nope -e GITHUB_REPOSITORY=a/b
+expect_error "app key file is not a key" "is not a valid private key" -e GITHUB_APP_ID=1 -e GITHUB_APP_PRIVATE_KEY_FILE=/etc/hostname -e GITHUB_REPOSITORY=a/b
 expect_error "GITHUB_PAT and GITHUB_PAT_FILE" "GITHUB_PAT or GITHUB_PAT_FILE, not both" -e GITHUB_PAT=x -e GITHUB_PAT_FILE=/etc/hostname -e GITHUB_REPOSITORY=a/b
 expect_error "missing GITHUB_PAT_FILE" "does not exist or is not readable" -e GITHUB_PAT_FILE=/nope -e GITHUB_REPOSITORY=a/b
 expect_error "no scope" "Set either GITHUB_REPOSITORY or GITHUB_ORG" -e RUNNER_TOKEN=y
@@ -143,6 +148,37 @@ for sudo in 1 0; do
     fi
     docker rm -f "${c}" >/dev/null
 done
+
+# ---------------------------------------------------------------------------
+echo "== GitHub App auth (throwaway key, unknown app ID: GitHub answers 404)"
+keydir="$(mktemp -d)"
+openssl genrsa -out "${keydir}/app.pem" 2048 2>/dev/null
+chmod 644 "${keydir}/app.pem"   # the container's root must read it whatever the host uid
+for lookup in auto 1; do
+    c="${PREFIX}-app-${lookup}"
+    install_id=()
+    [[ "${lookup}" != auto ]] && install_id=(-e GITHUB_APP_INSTALLATION_ID="${lookup}")
+    docker run -d --name "${c}" -v "${keydir}/app.pem:/run/secrets/app.pem:ro" \
+        -e GITHUB_APP_ID=1 -e GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/app.pem "${install_id[@]}" \
+        -e GITHUB_REPOSITORY=octocat/hello-world "${IMAGE}" >/dev/null
+    if ! wait_for_log "${c}" "Waiting 60s before exiting" 60; then
+        fail "app (installation ${lookup}): 404 is reported and the restart loop is slowed"
+        continue
+    fi
+    pass "app (installation ${lookup}): 404 is reported and the restart loop is slowed"
+    logs="$(docker logs "${c}" 2>&1)"
+    if [[ "${lookup}" == auto ]]; then
+        check "app: installation is looked up when not given" grep -q "refused the app installation lookup request: HTTP 404 - Integration not found" <<<"${logs}"
+    else
+        check "app: given installation ID is used directly" grep -q "refused the installation-token request: HTTP 404 - Integration not found" <<<"${logs}"
+    fi
+    check "app (installation ${lookup}): app-specific hint is shown" grep -q "no GitHub App has the ID '1'" <<<"${logs}"
+    check "app (installation ${lookup}): sudo warning names the app key" grep -q "can therefore read the GitHub App's private key" <<<"${logs}"
+    check "app (installation ${lookup}): private key not in the logs" lacks "PRIVATE KEY" "${logs}"
+    check "app (installation ${lookup}): JWT not in the logs" lacks "eyJhbGciOi" "${logs}"
+    docker rm -f "${c}" >/dev/null
+done
+rm -rf "${keydir}"
 
 # ---------------------------------------------------------------------------
 echo "== Lifecycle (stub config.sh / run.sh)"

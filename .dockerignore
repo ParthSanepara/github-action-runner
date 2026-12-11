@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 *.txt
+*.pem
 .git
 .github
 *.md
