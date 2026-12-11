@@ -1,12 +1,12 @@
 # Pinned by digest for reproducible builds; Dependabot proposes digest updates.
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
-ARG RUNNER_VERSION=2.334.0
+ARG RUNNER_VERSION=2.339.0
 # TARGETARCH is provided automatically by `docker buildx` (values: amd64, arm64, ...).
 # Per-arch SHA-256 sums for the runner tarball. Update these when bumping
 # RUNNER_VERSION — published on https://github.com/actions/runner/releases
-ARG RUNNER_SHA256_AMD64=048024cd2c848eb6f14d5646d56c13a4def2ae7ee3ad12122bee960c56f3d271
-ARG RUNNER_SHA256_ARM64=f44255bd3e80160eb25f71bc83d06ea025f6908748807a584687b3184759f7e4
+ARG RUNNER_SHA256_AMD64=f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599
+ARG RUNNER_SHA256_ARM64=e129f0ffb318df105d5bfe077981e1e064fda500be5e9f115574f490d0e21429
 # No default on purpose: a default value overrides the one BuildKit sets per
 # platform, and arm64 images would get the x64 runner (#20).
 ARG TARGETARCH
