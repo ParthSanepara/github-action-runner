@@ -93,13 +93,20 @@ docker pull ghcr.io/parthsanepara/github-action-runner:1.0.0
 
 Tags follow the **image release version**, not the underlying actions/runner version. Each [GitHub Release](https://github.com/parthsanepara/github-action-runner/releases) lists the bundled actions/runner version and the image digest; inside an image, it is in the `RUNNER_VERSION` environment variable.
 
+**Development builds:** `ghcr.io/parthsanepara/github-action-runner:edge` follows `develop` (rebuilt after CI passes on each push), and `:sha-<short>` pins one of those builds. They are for trying changes before a release; use a version tag in production.
+
 ## Verifying images
 
-Released images are signed with [cosign](https://github.com/sigstore/cosign) (keyless, from the Release workflow on `main`) and carry an SBOM and SLSA provenance attestation. Signatures use cosign v3's bundle format, so verify with **cosign v3 or newer**:
+Released images are signed with [cosign](https://github.com/sigstore/cosign) (keyless, from the Release workflow, run on `main` or on a release tag) and carry an SBOM and SLSA provenance attestation. Signatures use cosign v3's bundle format, so verify with **cosign v3 or newer**:
 
 ```bash
 cosign verify ghcr.io/parthsanepara/github-action-runner:1.0.0 \
-  --certificate-identity https://github.com/ParthSanepara/github-action-runner/.github/workflows/release.yml@refs/heads/main \
+  --certificate-identity-regexp '^https://github.com/ParthSanepara/github-action-runner/\.github/workflows/release\.yml@refs/(heads/main|tags/v[0-9].*)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+# :edge images are signed by the Edge workflow on develop
+cosign verify ghcr.io/parthsanepara/github-action-runner:edge \
+  --certificate-identity https://github.com/ParthSanepara/github-action-runner/.github/workflows/edge.yml@refs/heads/develop \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
 # SBOM (SPDX) of the amd64 image
@@ -231,15 +238,21 @@ See [DEPLOYMENT.md](./DEPLOYMENT.md) for the full local-dev workflow and [`.env.
 
 ## Releasing
 
-Releases are cut from `main` only: merge `develop` into `main` with a PR, then go to **Actions → Release → Run workflow**, choose `main` and supply a semver version. The workflow:
+Releases are cut from `main` only. Merge `develop` into `main` with a PR, then either:
+
+- **push a tag** on `main`: `git checkout main && git pull && git tag v1.2.0 && git push origin v1.2.0`. The version comes from the tag; both registries, both platforms, and `:latest` unless it is a pre-release (`v1.2.0-rc1`). A tag on a commit that is not on `main` fails the run; or
+- go to **Actions → Release → Run workflow**, choose `main` and supply a semver version (this also lets you pick registries, platforms and `:latest`).
+
+The workflow:
 
 1. scans the image with Trivy, and fails on fixable CRITICAL/HIGH vulnerabilities in OS packages (vulnerabilities in libraries bundled with actions/runner are reported in the run summary; only a runner bump fixes them),
 2. builds and pushes `linux/amd64` + `linux/arm64` to both registries with SBOM and provenance attestations,
 3. signs the images with cosign,
 4. syncs this README to Docker Hub,
-5. creates the `v<version>` tag and a GitHub Release.
+5. creates the GitHub Release (and the `v<version>` tag, when run by hand),
+6. opens a PR that merges `main` back into `develop`, so release-time changes and hotfixes are not lost. Merge it with a merge commit.
 
-It refuses to run from any other branch, except with **dry run** checked: that builds and scans on any branch and publishes nothing.
+Run by hand, it refuses any branch other than `main`, except with **dry run** checked: that builds and scans on any branch and publishes nothing.
 
 ### Keeping dependencies current
 
@@ -257,8 +270,11 @@ Contributions are welcome! A few ground rules:
 | `main` | Released code only. Every release is cut from `main`. |
 | `develop` | Integration branch. All feature and fix PRs target `develop`. |
 | `fix/…`, `feat/…`, `docs/…` | Your work, branched from `develop`. |
+| `hotfix/…` | Urgent fix for a release, branched from `main`. |
 
-When `develop` is stable, it is merged into `main` with a PR, and the **Release** workflow is run on `main`.
+When `develop` is stable, it is merged into `main` with a PR, and a release is cut from `main` (see [Releasing](#releasing)).
+
+**Hotfixes:** branch `hotfix/…` from `main`, open the PR against `main`, release from `main` (e.g. `v1.2.1`), then merge the back-merge PR the Release workflow opens, so the fix reaches `develop`.
 
 1. **Open an issue first** for anything non-trivial (new feature, behavior change, base-image bump) — saves rework if the approach needs discussion.
 2. **Branch from `develop` and open the PR against `develop`.** Keep diffs focused; refactors belong in their own PR. CI (lint, amd64 + arm64 build, smoke tests) must pass.
