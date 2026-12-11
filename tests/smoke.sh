@@ -19,7 +19,11 @@ pass() { echo "  ok   $1"; passed=$((passed + 1)); }
 fail() { echo "  FAIL $1"; failed=$((failed + 1)); }
 check() { local name="$1"; shift; if "$@"; then pass "${name}"; else fail "${name}"; fi; }
 
-cleanup() { docker ps -aq --filter "name=${PREFIX}" | xargs -r docker rm -f >/dev/null 2>&1; }
+cleanup() {
+    docker ps -aq --filter "name=${PREFIX}" | xargs -r docker rm -f >/dev/null 2>&1
+    docker network ls -q --filter "name=${PREFIX}" | xargs -r docker network rm >/dev/null 2>&1
+    docker volume ls -q --filter "name=${PREFIX}" | xargs -r docker volume rm >/dev/null 2>&1
+}
 trap cleanup EXIT
 
 # wait_for_log <container> <pattern> <seconds>
@@ -70,6 +74,10 @@ expect_error "repo and org" "Set GITHUB_REPOSITORY OR GITHUB_ORG, not both" -e R
 expect_error "repo given as URL" "must be 'owner/repo'" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=https://github.com/a/b
 expect_error "invalid org" "must be an organization name" -e RUNNER_TOKEN=y -e GITHUB_ORG=-bad
 expect_error "invalid RUNNER_SUDO" "RUNNER_SUDO must be 0 or 1" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e RUNNER_SUDO=yes
+expect_error "invalid RUNNER_EPHEMERAL" "RUNNER_EPHEMERAL must be 0 or 1" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e RUNNER_EPHEMERAL=no
+expect_error "invalid DOCKER_MODE" "DOCKER_MODE must be 'none' or 'socket'" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind
+expect_error "socket mode without socket" "/var/run/docker.sock is not mounted" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=socket
+expect_error "prune without socket mode" "DOCKER_PRUNE_AFTER_JOB=1 needs DOCKER_MODE=socket" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_PRUNE_AFTER_JOB=1
 
 # ---------------------------------------------------------------------------
 echo "== Image"
@@ -81,6 +89,12 @@ check "entrypoint is root-owned and not writable by runner" \
     run_in -u runner "${IMAGE}" sh -c '[ "$(stat -c %U /usr/local/bin/entrypoint.sh)" = root ] && [ ! -w /usr/local/bin/entrypoint.sh ]'
 check "no sudoers entry baked into the image" \
     run_in "${IMAGE}" sh -c '[ ! -e /etc/sudoers.d/runner ]'
+check "tools: docker CLI with compose and buildx plugins" \
+    run_in -u runner "${IMAGE}" sh -c 'docker --version && docker compose version && docker buildx version' >/dev/null
+check "tools: gh, python3 (pip, venv), gcc/make, openssl, xz, gpg" \
+    run_in -u runner "${IMAGE}" sh -c 'gh --version && python3 -m pip --version && python3 -m venv --help && gcc --version && make --version && openssl version && xz --version && gpg --version' >/dev/null
+check "health check is configured" \
+    test -n "$(docker inspect -f '{{if .Config.Healthcheck}}{{.Config.Healthcheck.Test}}{{end}}' "${IMAGE}")"
 # shellcheck disable=SC2016  # expands inside the container
 check "apt lists cleaned" \
     run_in "${IMAGE}" sh -c '[ -z "$(ls -A /var/lib/apt/lists | grep -v -e ^partial$ -e ^lock$)" ]'
@@ -147,6 +161,7 @@ logs="$(docker logs "${c}" 2>&1)"
 check "idle SIGTERM stops run.sh" grep -q "stub run.sh\] got INT" <<<"${logs}"
 check "idle SIGTERM deregisters" grep -q "stub config.sh\] uid=[0-9]* args: remove" <<<"${logs}"
 check "idle SIGTERM exits 143" test "$(exit_code "${c}")" = 143
+check "no unexpected errors during start and idle stop" lacks "unexpected failure" "${logs}"
 
 c="${PREFIX}-busy"
 start_stub "${c}" -e FAKE_JOB=6
@@ -157,6 +172,7 @@ logs="$(docker logs "${c}" 2>&1)"
 check "SIGTERM during a job lets the job finish first" \
     before "job done" "args: remove" "${logs}"
 check "SIGTERM during a job exits 143" test "$(exit_code "${c}")" = 143
+check "no unexpected errors during a stop mid-job" lacks "unexpected failure" "${logs}"
 
 c="${PREFIX}-done"
 start_stub "${c}" -e FAKE_JOB=1
@@ -168,6 +184,45 @@ docker start "${c}" >/dev/null
 sleep 3
 check "docker restart reconfigures despite leftover .runner" \
     test "$(docker logs "${c}" 2>&1 | grep -c 'args: --url')" = 2
+c="${PREFIX}-persist"
+start_stub "${c}" -e RUNNER_EPHEMERAL=0 -e RUNNER_DISABLE_UPDATE=1
+wait_for_log "${c}" "stub run.sh" 20 >/dev/null
+logs="$(docker logs "${c}" 2>&1)"
+check "RUNNER_EPHEMERAL=0 registers without --ephemeral" bash -c '! grep -q -- "--ephemeral" <<<"$1"' _ "$(grep 'args: --url' <<<"${logs}")"
+check "RUNNER_DISABLE_UPDATE=1 passes --disableupdate" grep -q -- "--disableupdate" <<<"${logs}"
+docker rm -f "${c}" >/dev/null
+
+# ---------------------------------------------------------------------------
+echo "== Docker socket mode (stub runner, host Docker daemon)"
+if [[ ! -S /var/run/docker.sock ]]; then
+    echo "  skip /var/run/docker.sock not available"
+else
+    docker pull -q busybox:stable >/dev/null
+    sock=(-v /var/run/docker.sock:/var/run/docker.sock -e DOCKER_MODE=socket)
+
+    c="${PREFIX}-sock"
+    start_stub "${c}" "${sock[@]}"
+    wait_for_log "${c}" "stub run.sh" 30 >/dev/null
+    check "socket mode: daemon detected at start" grep -q "using the host's Docker daemon" <<<"$(docker logs "${c}" 2>&1)"
+    check "socket mode: runner user can use Docker (socket GID $(stat -c %g /var/run/docker.sock))" \
+        docker exec -u runner "${c}" docker info --format '{{.ServerVersion}}' >/dev/null
+    docker rm -f "${c}" >/dev/null
+
+    # A container that exists before the job must survive the cleanup.
+    docker create --name "${PREFIX}-keep" busybox:stable true >/dev/null
+    c="${PREFIX}-prune"
+    start_stub "${c}" "${sock[@]}" -e DOCKER_PRUNE_AFTER_JOB=1 -e FAKE_JOB=1 \
+        -e FAKE_JOB_SCRIPT="docker network create ${PREFIX}-net >/dev/null && docker volume create ${PREFIX}-vol >/dev/null && docker run -d --name ${PREFIX}-jobctr --network ${PREFIX}-net -v ${PREFIX}-vol:/data busybox:stable sleep 300 >/dev/null"
+    wait_for_log "${c}" "job done" 60 >/dev/null
+    logs="$(docker logs "${c}" 2>&1)"
+    check "prune: hook reports what it removed" grep -q "Removed 1 containers, 1 networks, 1 volumes" <<<"${logs}"
+    check "prune: job's container removed" bash -c "! docker inspect '${PREFIX}-jobctr' >/dev/null 2>&1"
+    check "prune: job's network removed" bash -c "! docker network inspect '${PREFIX}-net' >/dev/null 2>&1"
+    check "prune: job's volume removed" bash -c "! docker volume inspect '${PREFIX}-vol' >/dev/null 2>&1"
+    check "prune: container from before the job is kept" docker inspect "${PREFIX}-keep" >/dev/null
+    check "socket mode: no unexpected errors" lacks "unexpected failure" "${logs}"
+fi
+
 docker rmi -f "${STUB_IMAGE}" >/dev/null 2>&1
 
 # ---------------------------------------------------------------------------

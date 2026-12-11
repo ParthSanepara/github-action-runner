@@ -19,6 +19,18 @@ services:
       RUNNER_WORKDIR: ${RUNNER_WORKDIR:-_work}
       # 1 = jobs get passwordless sudo (and can read the PAT); 0 = no sudo.
       RUNNER_SUDO: ${RUNNER_SUDO:-1}
+      # 1 = one job per registration (default); 0 = persistent runner.
+      RUNNER_EPHEMERAL: ${RUNNER_EPHEMERAL:-1}
+      RUNNER_DISABLE_UPDATE: ${RUNNER_DISABLE_UPDATE:-0}
+      # none (default) or socket: use the host's Docker daemon. Socket mode also
+      # needs the docker.sock volume below; see "Docker in workflows" in README.
+      DOCKER_MODE: ${DOCKER_MODE:-none}
+      DOCKER_PRUNE_AFTER_JOB: ${DOCKER_PRUNE_AFTER_JOB:-0}
+    # For DOCKER_MODE=socket, uncomment (and see README for RUNNER_WORKDIR):
+    # network_mode: host
+    # volumes:
+    #   - /var/run/docker.sock:/var/run/docker.sock
+    #   - /runner-work:/runner-work
     # To pass the PAT as a Docker secret instead of an environment variable,
     # set GITHUB_PAT_FILE=/run/secrets/gh_pat in .env and uncomment:
     # secrets: [gh_pat]
