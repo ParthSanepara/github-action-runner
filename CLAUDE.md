@@ -48,6 +48,7 @@ Gitflow-style: feature branches → PR into `develop` → when stable, PR `devel
 
 ## Gotchas
 
+- **GitHub server**: `GITHUB_URL` (default `https://github.com`) sets the `config.sh --url` base; the API base is derived (`api.github.com`, `api.<name>.ghe.com`, else `<GITHUB_URL>/api/v3` for GHES) unless `GITHUB_API_URL` is set. Never hard-code `github.com` / `api.github.com` in the entrypoint; use `github_url` / `api_base`.
 - **Repo XOR org**: setting both `GITHUB_REPOSITORY` and `GITHUB_ORG` is a fatal error in `entrypoint.sh` — they hit different API endpoints. Don't "helpfully" support both at once.
 - **Ephemeral + restart**: `--ephemeral` is what makes the runner safe (clean workspace per job). Removing `restart: always` from compose without removing `--ephemeral` will leave you with a one-shot container that disappears after the first job.
 - **Runner version**: pinned by `RUNNER_VERSION` build arg. GitHub auto-updates self-hosted runners at runtime; the pinned version is just the starting point. `.github/workflows/runner-bump.yml` checks weekly (Mondays) and opens a bump PR when there is a new release (it seds the three `ARG` lines; keep their `ARG NAME=value` form). When reviewing a bump, check the `actions/runner` release notes for new system deps.

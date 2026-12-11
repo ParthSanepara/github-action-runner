@@ -19,6 +19,11 @@
 #   GITHUB_REPOSITORY     "owner/repo" — repository runner.
 #   GITHUB_ORG            "my-org"     — organization runner.
 # Optional:
+#   GITHUB_URL            GitHub server, default https://github.com. Set it for
+#                         GitHub Enterprise Server (https://ghes.example.com)
+#                         or GHE.com (https://my-company.ghe.com).
+#   GITHUB_API_URL        API base; worked out from GITHUB_URL when unset:
+#                         api.github.com, api.<name>.ghe.com, or <GITHUB_URL>/api/v3.
 #   RUNNER_NAME           Defaults to the container hostname.
 #   RUNNER_LABELS         Comma-separated labels (e.g. "self-hosted,linux,gpu").
 #   RUNNER_GROUP          Runner group (org scope only; ignored for repo scope).
@@ -42,7 +47,6 @@ set -euo pipefail
 
 readonly RUNNER_USER=runner
 readonly RUNNER_HOME=/home/runner
-readonly API_BASE=https://api.github.com
 readonly AUTH_FAILURE_DELAY=60   # seconds to wait before exiting on a permanent auth error
 
 log() { echo "[entrypoint] $*"; }
@@ -128,13 +132,35 @@ if [[ -n "${GITHUB_REPOSITORY:-}" && -n "${GITHUB_ORG:-}" ]]; then
     die "Set GITHUB_REPOSITORY OR GITHUB_ORG, not both."
 fi
 
+# GitHub server and its API: github.com, GHE.com (<name>.ghe.com) or
+# GitHub Enterprise Server.
+github_url="${GITHUB_URL:-https://github.com}"
+github_url="${github_url%/}"
+[[ "${github_url}" =~ ^https?://([A-Za-z0-9.-]+)(:[0-9]+)?$ ]] \
+    || die "GITHUB_URL must be the server's base URL, like https://github.com or https://ghes.example.com (got '${GITHUB_URL}')."
+github_host="$(tr '[:upper:]' '[:lower:]' <<<"${BASH_REMATCH[1]}")"
+if [[ -n "${GITHUB_API_URL:-}" ]]; then
+    api_base="${GITHUB_API_URL%/}"
+    [[ "${api_base}" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._/-]*)?$ ]] \
+        || die "GITHUB_API_URL must be a URL like https://ghes.example.com/api/v3 (got '${GITHUB_API_URL}')."
+elif [[ "${github_host}" == github.com ]]; then
+    api_base=https://api.github.com
+elif [[ "${github_host}" =~ ^[a-z0-9-]+\.ghe\.com$ ]]; then
+    api_base="https://api.${github_host}"
+else
+    api_base="${github_url}/api/v3"
+fi
+[[ "${github_url}" == http://* || "${api_base}" == http://* ]] \
+    && warn "GITHUB_URL/GITHUB_API_URL use http://: credentials and tokens are sent unencrypted."
+[[ "${github_host}" != github.com ]] && log "GitHub server: ${github_url} (API: ${api_base})"
+
 runner_group="${RUNNER_GROUP:-}"
 if [[ -n "${GITHUB_REPOSITORY:-}" ]]; then
     [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
         || die "GITHUB_REPOSITORY must be 'owner/repo' (got '${GITHUB_REPOSITORY}')."
-    api_url="${API_BASE}/repos/${GITHUB_REPOSITORY}/actions/runners"
-    config_url="https://github.com/${GITHUB_REPOSITORY}"
-    app_lookup_url="${API_BASE}/repos/${GITHUB_REPOSITORY}/installation"
+    api_url="${api_base}/repos/${GITHUB_REPOSITORY}/actions/runners"
+    config_url="${github_url}/${GITHUB_REPOSITORY}"
+    app_lookup_url="${api_base}/repos/${GITHUB_REPOSITORY}/installation"
     # Least privilege: an installation token for this repository and
     # runner administration only.
     app_token_request="$(jq -cn --arg repo "${GITHUB_REPOSITORY#*/}" \
@@ -146,9 +172,9 @@ if [[ -n "${GITHUB_REPOSITORY:-}" ]]; then
 elif [[ -n "${GITHUB_ORG:-}" ]]; then
     [[ "${GITHUB_ORG}" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] \
         || die "GITHUB_ORG must be an organization name like 'my-org' (got '${GITHUB_ORG}')."
-    api_url="${API_BASE}/orgs/${GITHUB_ORG}/actions/runners"
-    config_url="https://github.com/${GITHUB_ORG}"
-    app_lookup_url="${API_BASE}/orgs/${GITHUB_ORG}/installation"
+    api_url="${api_base}/orgs/${GITHUB_ORG}/actions/runners"
+    config_url="${github_url}/${GITHUB_ORG}"
+    app_lookup_url="${api_base}/orgs/${GITHUB_ORG}/installation"
     app_token_request='{"permissions":{"organization_self_hosted_runners":"write"}}'
 else
     die "Set either GITHUB_REPOSITORY or GITHUB_ORG."
@@ -383,7 +409,7 @@ app_installation_token() {
         body="$(api_call "app installation lookup" GET "${app_lookup_url}" 200 "${jwt}")" || return $?
         id="$(jq -er '.id // empty' <<<"${body}")" || { warn "GitHub returned no installation ID."; return 1; }
     fi
-    body="$(api_call "installation-token" POST "${API_BASE}/app/installations/${id}/access_tokens" 201 "${jwt}" "${app_token_request}")" || return $?
+    body="$(api_call "installation-token" POST "${api_base}/app/installations/${id}/access_tokens" 201 "${jwt}" "${app_token_request}")" || return $?
     jq -er '.token // empty' <<<"${body}" || { warn "GitHub returned 201 without an installation token."; return 1; }
 }
 
