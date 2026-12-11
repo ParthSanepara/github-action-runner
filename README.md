@@ -133,7 +133,14 @@ All settings are environment variables.
 | `RUNNER_GROUP` | no | — | Org runner group (org scope only). |
 | `RUNNER_WORKDIR` | no | `_work` | Job checkout directory inside the container. Absolute paths are created for you. |
 | `RUNNER_SUDO` | no | `1` | `1`: jobs get passwordless sudo. `0`: no sudo, and jobs cannot read the PAT (see [Security](#security)). |
+| `RUNNER_EPHEMERAL` | no | `1` | `1`: one job per registration, clean state every job. `0`: persistent runner that keeps its work directory and tool caches (uv, Node, npm) between jobs. |
+| `RUNNER_DISABLE_UPDATE` | no | `0` | `1`: pass `--disableupdate`, so the runner never downloads a newer version at runtime. GitHub refuses jobs once the bundled version is too old; keep the image current. |
+| `DOCKER_MODE` | no | `none` | `socket`: jobs use the host's Docker daemon through a mounted `/var/run/docker.sock` (see [Docker in workflows](#docker-in-workflows)). |
+| `DOCKER_PRUNE_AFTER_JOB` | no | `0` | `1` (socket mode): after each job, remove the containers, networks and volumes it created, and dangling images. One runner per Docker host only. |
 
+### Tools in the image
+
+From Ubuntu 24.04 LTS: `git`, `curl`, `jq`, `python3` (+ `pip`, `venv`), `build-essential` (gcc, make), `openssl`, `xz-utils`, `gnupg`, `zip`/`unzip`, `sudo`. From the vendors' stable channels: Docker CLI with the `compose` and `buildx` plugins, and GitHub CLI (`gh`).
 ## Security
 
 The container starts as root under [tini](https://github.com/krallin/tini), mints a registration token with the PAT, and then runs the runner and every job as the unprivileged `runner` user with `GITHUB_PAT`, `GITHUB_PAT_FILE` and `RUNNER_TOKEN` removed from its environment. The PAT is passed to `curl` on stdin, never on a command line.
@@ -142,6 +149,39 @@ The container starts as root under [tini](https://github.com/krallin/tini), mint
 - **`RUNNER_SUDO=0`:** jobs cannot read the PAT. Recommended for public repositories, where pull requests from forks can run code on your runner.
 - With `GITHUB_PAT_FILE`, keep the file on the host owned by root with mode `600`; the container warns at start if the `runner` user can read it.
 - A one-shot `RUNNER_TOKEN` stays in the entrypoint's memory for deregistration; it expires after about an hour.
+
+## Docker in workflows
+
+The image has the Docker CLI but no daemon. With `DOCKER_MODE=socket`, jobs use the **host's** Docker daemon (Docker-outside-of-Docker): `docker build`, `docker compose up`, `docker/build-push-action` and multi-arch builds with `docker/setup-qemu-action` all work.
+
+```yaml
+services:
+  runner:
+    image: ghcr.io/parthsanepara/github-action-runner:latest
+    restart: always
+    stop_grace_period: 2m
+    network_mode: host                 # jobs reach `docker compose` stacks on 127.0.0.1
+    environment:
+      GITHUB_REPOSITORY: owner/repo
+      GITHUB_PAT_FILE: /run/secrets/gh_pat
+      RUNNER_LABELS: self-hosted,linux,docker
+      RUNNER_WORKDIR: /runner-work     # same path on the host, see below
+      DOCKER_MODE: socket
+      DOCKER_PRUNE_AFTER_JOB: "1"      # one runner per host
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /runner-work:/runner-work
+    secrets: [gh_pat]
+secrets:
+  gh_pat:
+    file: ./gh_pat.txt                 # sudo chown root:root gh_pat.txt && sudo chmod 600 gh_pat.txt
+```
+
+- **Same-path work directory.** The host's daemon resolves bind mounts (`docker run -v ./config:/config`, relative paths in `docker compose`) on the **host**. Mount the work directory at the same path on both sides (`-v /runner-work:/runner-work` with `RUNNER_WORKDIR=/runner-work`); otherwise containers silently get empty directories.
+- **Host networking.** Containers a job starts run next to the runner, not inside it. With `network_mode: host`, ports they publish are reachable from the job on `127.0.0.1`.
+- **Socket permissions.** The socket's group ID differs between hosts; the entrypoint reads it at start and adds the `runner` user to a matching group.
+- **Cleanup.** With `DOCKER_PRUNE_AFTER_JOB=1`, the containers, networks and volumes a job created are removed after it, and dangling images are pruned. What existed before the job is left alone. With several runners on one host, one runner's cleanup can remove what another runner's job just created, so use it with one runner per Docker host.
+- **Security.** Access to the Docker socket is root on the host. A job can start a privileged container, mount the host filesystem, or `docker inspect` the runner container and read its environment, including `GITHUB_PAT`. `RUNNER_SUDO=0` does not help here. Use socket mode only for workflows you trust, never for public repositories that run fork PRs.
 
 ## Shutdown
 
@@ -224,7 +264,7 @@ When `develop` is stable, it is merged into `main` with a PR, and the **Release*
 2. **Branch from `develop` and open the PR against `develop`.** Keep diffs focused; refactors belong in their own PR. CI (lint, amd64 + arm64 build, smoke tests) must pass.
 3. **Local sanity check** before pushing — the same checks CI runs:
    ```bash
-   shellcheck entrypoint.sh tests/smoke.sh tests/stub/*.sh   # v0.12.0 in CI
+   shellcheck entrypoint.sh docker-job-hook.sh tests/smoke.sh tests/stub/*.sh   # v0.12.0 in CI
    docker build -t github-action-runner:ci .
    tests/smoke.sh github-action-runner:ci
    ```

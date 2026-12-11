@@ -28,7 +28,7 @@ jobs:
 
       - name: shellcheck
         # Pinned so CI and local runs agree (the runner's apt shellcheck is older).
-        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.12.0 entrypoint.sh tests/smoke.sh tests/stub/*.sh
+        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.12.0 entrypoint.sh docker-job-hook.sh tests/smoke.sh tests/stub/*.sh
 
       - name: hadolint
         run: |

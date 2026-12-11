@@ -10,7 +10,8 @@ A Docker image that runs as a **self-hosted GitHub Actions runner** on Linux. No
 
 Three files form a startup contract — most changes touch more than one:
 
-- `Dockerfile` — Ubuntu 24.04 + base tooling (git, curl, jq, sudo, tini) + the `actions/runner` tarball pinned via `RUNNER_VERSION` (build arg). `libicu74` is installed explicitly (installdependencies.sh adds the rest); if you bump the base image, recheck that ICU package name. `tini -s` is PID 1 and runs the root-owned `/usr/local/bin/entrypoint.sh`. No Docker CLI inside — workflows that need it should reinstate the docker-ce-cli apt block and the socket mount in `docker-compose.yml` (they're a pair).
+- `Dockerfile` — Ubuntu 24.04 LTS + base tooling from the Ubuntu archive (git, curl, jq, sudo, tini, python3/pip/venv, build-essential, openssl, xz, gnupg) + Docker CLI with compose/buildx plugins and `gh` from the vendors' stable `noble` apt channels (signing-key fingerprints checked at build) + the `actions/runner` tarball pinned via `RUNNER_VERSION` (build arg). `libicu74` is installed explicitly (installdependencies.sh adds the rest); if you bump the base image, recheck that ICU package name. `tini -s` is PID 1 and runs the root-owned `/usr/local/bin/entrypoint.sh`. There is no Docker *daemon*: `DOCKER_MODE=socket` uses the host's through a mounted socket, and the entrypoint gives `runner` the socket's GID at start (it differs per host). `HEALTHCHECK` = `Runner.Listener` is running.
+- `docker-job-hook.sh` — job hook for `DOCKER_PRUNE_AFTER_JOB=1`, called through the symlinks `docker-job-started.sh` / `docker-job-completed.sh` (the runner passes no arguments). Snapshots containers/networks/volumes at job start and removes only what was created during the job; unsafe with several runners on one Docker daemon (documented).
 - `entrypoint.sh` — runs as **root**: validates env, sets up sudo per `RUNNER_SUDO`, exchanges the PAT (`GITHUB_PAT` or `GITHUB_PAT_FILE`) for a **registration token** (retries 5xx/429/network errors; on 4xx it waits 60s before exiting to slow the restart loop), then runs `config.sh --ephemeral --replace --unattended` and `run.sh` as `runner` via `as_runner` (setpriv + secrets stripped from env). On SIGTERM/SIGINT: if a job runs (`Runner.Worker`) it lets it finish, otherwise sends INT to run.sh's process group; then mints a **remove token** and calls `config.sh remove`. `--ephemeral` makes `run.sh` exit after one job; `restart: always` in compose causes re-registration.
 - `docker-compose.yml` — runtime wiring. Interpolates variables from `.env` (every variable must be listed under `environment:`), uses `restart: always` to make the ephemeral loop work and `stop_grace_period` to let a running job finish.
 
@@ -33,7 +34,7 @@ docker compose up -d --scale runner=4
 docker compose build --no-cache && docker compose up -d
 
 # Lint + smoke tests (what CI runs; no GitHub credentials needed)
-shellcheck entrypoint.sh tests/smoke.sh tests/stub/*.sh
+shellcheck entrypoint.sh docker-job-hook.sh tests/smoke.sh tests/stub/*.sh
 docker build -t github-action-runner:ci . && tests/smoke.sh github-action-runner:ci
 
 # Quick build sanity check without compose
@@ -54,6 +55,7 @@ Gitflow-style: feature branches → PR into `develop` → when stable, PR `devel
 - **Release scan policy**: the release fails on fixable CRITICAL/HIGH vulns in **OS packages** only (`apt-get upgrade` in the Dockerfile keeps these clean). Vulns in the runner's bundled Node/.NET libraries are report-only — we can't fix them except by bumping the runner.
 - **Architecture**: `TARGETARCH` is Docker's naming (`amd64`, `arm64`), set by buildx. The Dockerfile maps it to the actions/runner naming (`x64`, `arm64`) and the matching `RUNNER_SHA256_*`. Adding an arch means adding a case and a checksum.
 - **Root entrypoint, non-root runner**: the entrypoint must stay root (it protects the PAT and manages sudo); everything the runner runs goes through `as_runner`. The runner runs as `runner` (uid 1001 — Ubuntu 24.04 already has `ubuntu` at 1000). `RUNNER_ALLOW_RUNASROOT=0` is set deliberately — `config.sh` refuses to run as root without it.
+- **`set -e` + ERR trap**: the entrypoint logs `unexpected failure ... at line N` instead of dying silently. A command whose non-zero exit is expected (e.g. `getent` not finding a group) needs `|| true` or an `if`, otherwise it kills the container.
 - **Secrets**: never put a token on a command line (`/proc/<pid>/cmdline` is world-readable) or in an exported variable; `curl` gets the `Authorization` header on stdin. New secret env vars must be added to the `env -u` list in `as_runner`.
 - **Smoke tests**: `tests/smoke.sh` checks exact log messages from `entrypoint.sh`; change both together. Lifecycle tests use `tests/stub/` stand-ins for `config.sh` / `run.sh`.
 - **Build context**: `.dockerignore` keeps `.env` and `*.txt` (secret files) out of the build context. Don't `COPY . .`.

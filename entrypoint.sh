@@ -19,6 +19,13 @@
 #   RUNNER_WORKDIR        Job work directory. Default: _work.
 #   RUNNER_SUDO           1 (default) = passwordless sudo for jobs.
 #                         0 = no sudo; jobs can then not read the PAT.
+#   RUNNER_EPHEMERAL      1 (default) = one job per registration (clean state).
+#                         0 = persistent runner; keeps tool caches between jobs.
+#   RUNNER_DISABLE_UPDATE 1 = pass --disableupdate (no self-update at runtime).
+#   DOCKER_MODE           none (default) | socket = use the host's Docker daemon
+#                         through a mounted /var/run/docker.sock.
+#   DOCKER_PRUNE_AFTER_JOB 1 = after each job, remove the containers, networks
+#                         and volumes it created (socket mode, one runner per host).
 set -euo pipefail
 
 readonly RUNNER_USER=runner
@@ -29,6 +36,8 @@ readonly AUTH_FAILURE_DELAY=60   # seconds to wait before exiting on a permanent
 log() { echo "[entrypoint] $*"; }
 warn() { echo "[entrypoint] WARNING: $*" >&2; }
 die() { echo "[entrypoint] ERROR: $*" >&2; exit 1; }
+# set -e exits silently; say where it happened.
+trap 'echo "[entrypoint] ERROR: unexpected failure (exit $?) at line ${LINENO}: ${BASH_COMMAND}" >&2' ERR
 
 cd "${RUNNER_HOME}"
 
@@ -93,8 +102,32 @@ else
     die "Set either GITHUB_REPOSITORY or GITHUB_ORG."
 fi
 
+check_bool() { [[ "$2" == "0" || "$2" == "1" ]] || die "$1 must be 0 or 1 (got '$2')."; }
+
 runner_sudo="${RUNNER_SUDO:-1}"
-[[ "${runner_sudo}" == "0" || "${runner_sudo}" == "1" ]] || die "RUNNER_SUDO must be 0 or 1 (got '${runner_sudo}')."
+check_bool RUNNER_SUDO "${runner_sudo}"
+runner_ephemeral="${RUNNER_EPHEMERAL:-1}"
+check_bool RUNNER_EPHEMERAL "${runner_ephemeral}"
+runner_disable_update="${RUNNER_DISABLE_UPDATE:-0}"
+check_bool RUNNER_DISABLE_UPDATE "${runner_disable_update}"
+
+readonly DOCKER_SOCKET=/var/run/docker.sock
+docker_mode="${DOCKER_MODE:-none}"
+case "${docker_mode}" in
+    none|socket) ;;
+    *) die "DOCKER_MODE must be 'none' or 'socket' (got '${docker_mode}')." ;;
+esac
+docker_prune="${DOCKER_PRUNE_AFTER_JOB:-0}"
+check_bool DOCKER_PRUNE_AFTER_JOB "${docker_prune}"
+if [[ "${docker_mode}" == "socket" ]]; then
+    [[ -S "${DOCKER_SOCKET}" ]] \
+        || die "DOCKER_MODE=socket, but ${DOCKER_SOCKET} is not mounted. Add -v /var/run/docker.sock:/var/run/docker.sock."
+elif [[ "${docker_prune}" == "1" ]]; then
+    die "DOCKER_PRUNE_AFTER_JOB=1 needs DOCKER_MODE=socket."
+fi
+if [[ "${docker_prune}" == "1" && -n "${ACTIONS_RUNNER_HOOK_JOB_STARTED:-}${ACTIONS_RUNNER_HOOK_JOB_COMPLETED:-}" ]]; then
+    die "DOCKER_PRUNE_AFTER_JOB=1 uses the runner's job hooks, but ACTIONS_RUNNER_HOOK_JOB_STARTED/COMPLETED are already set."
+fi
 
 runner_name="${RUNNER_NAME:-$(hostname)}"
 runner_labels="${RUNNER_LABELS:-}"
@@ -117,8 +150,34 @@ if (( is_root )); then
         mkdir -p "${runner_workdir}"
         chown "${RUNNER_USER}:${RUNNER_USER}" "${runner_workdir}"
     fi
+    if [[ "${docker_mode}" == "socket" ]]; then
+        # Give the runner user the socket's group. Its GID differs between
+        # hosts, so it is read at start, not fixed at build time.
+        sock_gid="$(stat -c %g "${DOCKER_SOCKET}")"
+        # getent exits 2 when no group has this GID; that is the common case.
+        sock_group="$(getent group "${sock_gid}" | cut -d: -f1 || true)"
+        if [[ -z "${sock_group}" ]]; then
+            if getent group docker-host >/dev/null; then
+                groupmod -g "${sock_gid}" docker-host
+            else
+                groupadd -g "${sock_gid}" docker-host
+            fi
+            sock_group=docker-host
+        fi
+        usermod -aG "${sock_group}" "${RUNNER_USER}"
+        [[ "${sock_gid}" == "0" ]] && warn "${DOCKER_SOCKET} belongs to group root (GID 0); the runner user was added to group root."
+    fi
 else
     warn "Entrypoint is not running as root (--user was set?): RUNNER_SUDO is ignored and jobs can read the PAT from the environment of PID 1."
+    [[ "${docker_mode}" == "socket" ]] && warn "Not root: cannot adjust the Docker socket group; the runner user needs access to ${DOCKER_SOCKET} already."
+fi
+
+if [[ "${docker_mode}" == "socket" ]]; then
+    if ! docker_version="$(as_runner docker version --format '{{.Server.Version}}' 2>&1)"; then
+        die "DOCKER_MODE=socket: the runner user cannot use ${DOCKER_SOCKET}: ${docker_version}"
+    fi
+    log "DOCKER_MODE=socket: using the host's Docker daemon ${docker_version}."
+    warn "DOCKER_MODE=socket: jobs control the host's Docker daemon, which is root on the host, and can read the PAT (e.g. with docker inspect). Use it only for trusted workflows."
 fi
 
 # ---------------------------------------------------------------------------
@@ -205,8 +264,13 @@ config_args=(
     --work "${runner_workdir}"
     --unattended
     --replace
-    --ephemeral
 )
+if [[ "${runner_ephemeral}" == "1" ]]; then
+    config_args+=(--ephemeral)
+else
+    log "RUNNER_EPHEMERAL=0: persistent runner; the work directory and tool caches are kept between jobs."
+fi
+[[ "${runner_disable_update}" == "1" ]] && config_args+=(--disableupdate)
 [[ -n "${runner_labels}" ]] && config_args+=(--labels "${runner_labels}")
 [[ -n "${runner_group}" ]]  && config_args+=(--runnergroup "${runner_group}")
 
@@ -253,6 +317,12 @@ trap 'on_signal TERM' TERM
 trap 'on_signal INT' INT
 
 # Job control puts run.sh in its own process group, so it can be signalled as a whole.
+if [[ "${docker_prune}" == "1" ]]; then
+    export ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/docker-job-started.sh
+    export ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/usr/local/bin/docker-job-completed.sh
+    log "DOCKER_PRUNE_AFTER_JOB=1: containers, networks and volumes created by a job are removed after it. Use one runner per Docker host with this."
+fi
+
 set -m
 as_runner ./run.sh &
 runner_pid=$!
@@ -260,8 +330,8 @@ set +m
 
 set +e
 while :; do
-    wait "${runner_pid}"
-    rc=$?
+    rc=0
+    wait "${runner_pid}" || rc=$?
     # wait returns early when a trapped signal arrives; keep waiting for run.sh.
     kill -0 "${runner_pid}" 2>/dev/null || break
 done
