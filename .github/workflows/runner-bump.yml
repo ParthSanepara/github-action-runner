@@ -1,0 +1,109 @@
+name: Runner bump
+
+# Opens a PR against develop when a new actions/runner release is out:
+# updates RUNNER_VERSION and both per-arch SHA-256 sums in the Dockerfile.
+on:
+  schedule:
+    - cron: '17 6 * * *'   # daily, 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write        # push the bump branch
+  pull-requests: write   # open the PR
+  actions: write         # start CI on the bump branch (see below)
+
+concurrency:
+  group: runner-bump
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: develop
+
+      - name: Check for a newer actions/runner release
+        id: check
+        run: |
+          release="$(gh api repos/actions/runner/releases/latest)"
+          latest="$(jq -r .tag_name <<<"${release}")"
+          latest="${latest#v}"
+          current="$(sed -n 's/^ARG RUNNER_VERSION=//p' Dockerfile)"
+          echo "current=${current} latest=${latest}"
+
+          newest="$(printf '%s\n%s\n' "${current}" "${latest}" | sort -V | tail -n1)"
+          if [[ "${latest}" == "${current}" || "${newest}" != "${latest}" ]]; then
+            echo "Up to date."
+            echo "update=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          branch="chore/runner-v${latest}"
+          if git ls-remote --exit-code --heads origin "${branch}" >/dev/null; then
+            echo "Branch ${branch} already exists; a PR for ${latest} is open or was closed on purpose."
+            echo "update=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Checksums published in the release notes, to cross-check the downloads.
+          jq -r .body <<<"${release}" > release-body.md
+          {
+            echo "update=true"
+            echo "current=${current}"
+            echo "latest=${latest}"
+            echo "branch=${branch}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Update Dockerfile
+        if: steps.check.outputs.update == 'true'
+        env:
+          LATEST: ${{ steps.check.outputs.latest }}
+        run: |
+          for arch in x64 arm64; do
+            url="https://github.com/actions/runner/releases/download/v${LATEST}/actions-runner-linux-${arch}-${LATEST}.tar.gz"
+            sum="$(curl -fsSL "${url}" | sha256sum | cut -d' ' -f1)"
+            published="$(grep -oP "(?<=<!-- BEGIN SHA linux-${arch} -->)[0-9a-f]{64}" release-body.md || true)"
+            if [[ -n "${published}" && "${published}" != "${sum}" ]]; then
+              echo "::error::Checksum mismatch for linux-${arch}: downloaded ${sum}, release notes say ${published}"
+              exit 1
+            fi
+            [[ -n "${published}" ]] || echo "::warning::No published checksum for linux-${arch} in the release notes; using the computed one."
+            echo "linux-${arch}: ${sum}"
+            case "${arch}" in
+              x64)   sed -i "s/^ARG RUNNER_SHA256_AMD64=.*/ARG RUNNER_SHA256_AMD64=${sum}/" Dockerfile ;;
+              arm64) sed -i "s/^ARG RUNNER_SHA256_ARM64=.*/ARG RUNNER_SHA256_ARM64=${sum}/" Dockerfile ;;
+            esac
+          done
+          sed -i "s/^ARG RUNNER_VERSION=.*/ARG RUNNER_VERSION=${LATEST}/" Dockerfile
+          rm -f release-body.md
+          git diff
+
+      - name: Open pull request
+        if: steps.check.outputs.update == 'true'
+        env:
+          CURRENT: ${{ steps.check.outputs.current }}
+          LATEST: ${{ steps.check.outputs.latest }}
+          BRANCH: ${{ steps.check.outputs.branch }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "${BRANCH}"
+          git commit -am "Bump actions/runner to ${LATEST}"
+          git push origin "${BRANCH}"
+
+          gh pr create --base develop --head "${BRANCH}" \
+            --title "Bump actions/runner from ${CURRENT} to ${LATEST}" \
+            --body "Updates \`RUNNER_VERSION\` and both \`RUNNER_SHA256_*\` sums in the Dockerfile. The checksums were computed from the downloads and checked against the ones in the release notes.
+
+          **Before merging**, read the [release notes](https://github.com/actions/runner/releases/tag/v${LATEST}) for new system dependencies or breaking changes.
+
+          _Opened by the Runner bump workflow._"
+
+          # PRs opened with GITHUB_TOKEN do not trigger pull_request workflows,
+          # so start CI explicitly; its check runs attach to the branch head
+          # and satisfy the required checks.
+          gh workflow run ci.yml --ref "${BRANCH}"

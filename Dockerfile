@@ -1,4 +1,5 @@
-FROM ubuntu:24.04
+# Pinned by digest for reproducible builds; Dependabot proposes digest updates.
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
 ARG RUNNER_VERSION=2.334.0
 # TARGETARCH is provided automatically by `docker buildx` (values: amd64, arm64, ...).
@@ -19,8 +20,11 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # Base tools the runner and most workflows need. libicu74 is installed here
 # explicitly (Ubuntu 24.04's ICU) rather than relying on installdependencies.sh
 # to pick the right version.
+# `apt-get upgrade` pulls in security fixes released after the base image
+# was built (the release scan fails on fixable OS vulnerabilities).
 # hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
         git \
