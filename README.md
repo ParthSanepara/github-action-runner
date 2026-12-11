@@ -145,6 +145,7 @@ All settings are environment variables.
 ### Tools in the image
 
 From Ubuntu 24.04 LTS: `git`, `curl`, `jq`, `python3` (+ `pip`, `venv`), `build-essential` (gcc, make), `openssl`, `xz-utils`, `gnupg`, `zip`/`unzip`, `sudo`. From the vendors' stable channels: Docker CLI with the `compose` and `buildx` plugins, and GitHub CLI (`gh`).
+
 ### GitHub App auth
 
 A GitHub App replaces the long-lived PAT tied to one person's account. The container signs a JWT with the app's private key, exchanges it for an installation token (valid 1 hour, limited to runner administration and, for a repo runner, to that one repository), and mints the registration and removal tokens with it.
