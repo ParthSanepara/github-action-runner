@@ -1,5 +1,5 @@
 # Pinned by digest for reproducible builds; Dependabot proposes digest updates.
-FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+FROM ubuntu:24.10@sha256:cdf755952ed117f6126ff4e65810bf93767d4c38f5c7185b50ec1f1078b464cc
 
 ARG RUNNER_VERSION=2.334.0
 # TARGETARCH is provided automatically by `docker buildx` (values: amd64, arm64, ...).
