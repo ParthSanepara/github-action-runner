@@ -1,0 +1,28 @@
+version: 2
+updates:
+  # Actions are pinned to commit SHAs; this keeps the pins current.
+  # All updates come in one grouped PR to keep CI runs down.
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "deps(actions)"
+
+  # Base image digest (ubuntu:24.04@sha256:...), for OS security updates.
+  # Major versions (e.g. 26.04) change package names such as libicu and
+  # need a manual bump.
+  - package-ecosystem: docker
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: ubuntu
+        update-types: ["version-update:semver-major"]
+    commit-message:
+      prefix: "deps(docker)"

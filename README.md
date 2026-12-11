@@ -91,7 +91,21 @@ docker pull parthsanepara/github-action-runner:1.0.0
 docker pull ghcr.io/parthsanepara/github-action-runner:1.0.0
 ```
 
-Tags follow the **image release version**, not the underlying actions/runner version. The bundled runner version is in the image's `RUNNER_VERSION` environment variable (`docker inspect`), and in the summary of each Release workflow run.
+Tags follow the **image release version**, not the underlying actions/runner version. Each [GitHub Release](https://github.com/parthsanepara/github-action-runner/releases) lists the bundled actions/runner version and the image digest; inside an image, it is in the `RUNNER_VERSION` environment variable.
+
+## Verifying images
+
+Released images are signed with [cosign](https://github.com/sigstore/cosign) (keyless, from the Release workflow on `main`) and carry an SBOM and SLSA provenance attestation:
+
+```bash
+cosign verify ghcr.io/parthsanepara/github-action-runner:1.0.0 \
+  --certificate-identity https://github.com/ParthSanepara/github-action-runner/.github/workflows/release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+# SBOM (SPDX) of the amd64 image
+docker buildx imagetools inspect ghcr.io/parthsanepara/github-action-runner:1.0.0 \
+  --format '{{ json (index .SBOM "linux/amd64").SPDX }}'
+```
 
 ## Pulling from GHCR (private repos)
 
@@ -177,7 +191,20 @@ See [DEPLOYMENT.md](./DEPLOYMENT.md) for the full local-dev workflow and [`.env.
 
 ## Releasing
 
-Releases are cut from `main` only: merge `develop` into `main` with a PR, then go to **Actions → Release → Run workflow**, choose `main`, supply a semver version, and it publishes to both registries and syncs this README to Docker Hub. The workflow refuses to run from any other branch.
+Releases are cut from `main` only: merge `develop` into `main` with a PR, then go to **Actions → Release → Run workflow**, choose `main` and supply a semver version. The workflow:
+
+1. scans the image with Trivy, and fails on fixable CRITICAL/HIGH vulnerabilities in OS packages (vulnerabilities in libraries bundled with actions/runner are reported in the run summary; only a runner bump fixes them),
+2. builds and pushes `linux/amd64` + `linux/arm64` to both registries with SBOM and provenance attestations,
+3. signs the images with cosign,
+4. syncs this README to Docker Hub,
+5. creates the `v<version>` tag and a GitHub Release.
+
+It refuses to run from any other branch, except with **dry run** checked: that builds and scans on any branch and publishes nothing.
+
+### Keeping dependencies current
+
+- **actions/runner:** the *Runner bump* workflow checks weekly (Mondays) for a new release and opens a PR against `develop` that updates `RUNNER_VERSION` and both checksums (cross-checked against the release notes).
+- **Base image and actions:** Dependabot opens weekly PRs against `develop` for the pinned `ubuntu:24.04` digest and the SHA-pinned actions (grouped into one PR).
 
 ## Contributing
 
