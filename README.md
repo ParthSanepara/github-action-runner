@@ -135,8 +135,11 @@ All settings are environment variables.
 | `RUNNER_SUDO` | no | `1` | `1`: jobs get passwordless sudo. `0`: no sudo, and jobs cannot read the PAT (see [Security](#security)). |
 | `RUNNER_EPHEMERAL` | no | `1` | `1`: one job per registration, clean state every job. `0`: persistent runner that keeps its work directory and tool caches (uv, Node, npm) between jobs. |
 | `RUNNER_DISABLE_UPDATE` | no | `0` | `1`: pass `--disableupdate`, so the runner never downloads a newer version at runtime. GitHub refuses jobs once the bundled version is too old; keep the image current. |
-| `DOCKER_MODE` | no | `none` | `socket`: jobs use the host's Docker daemon through a mounted `/var/run/docker.sock` (see [Docker in workflows](#docker-in-workflows)). |
-| `DOCKER_PRUNE_AFTER_JOB` | no | `0` | `1` (socket mode): after each job, remove the containers, networks and volumes it created, and dangling images. One runner per Docker host only. |
+| `DOCKER_MODE` | no | `none` | `socket`: jobs use the host's Docker daemon through a mounted `/var/run/docker.sock`. `dind`: jobs use a `docker:dind` sidecar at `DOCKER_HOST` (see [Docker in workflows](#docker-in-workflows)). |
+| `DOCKER_HOST` | dind | — | The sidecar's address, `tcp://host:port` (e.g. `tcp://docker:2376`). |
+| `DOCKER_CERT_PATH` | no | `/certs/client` | dind: the sidecar's client TLS certificates (a shared volume). If the directory does not exist, the connection is made without TLS. |
+| `DOCKER_WAIT_TIMEOUT` | no | `60` | dind: seconds to wait for the sidecar's daemon at start. |
+| `DOCKER_PRUNE_AFTER_JOB` | no | `0` | `1` (socket or dind mode): after each job, remove the containers, networks and volumes it created, and dangling images. Socket mode: one runner per Docker host only. dind: one runner per sidecar. |
 
 ### Tools in the image
 
@@ -152,7 +155,14 @@ The container starts as root under [tini](https://github.com/krallin/tini), mint
 
 ## Docker in workflows
 
-The image has the Docker CLI but no daemon. With `DOCKER_MODE=socket`, jobs use the **host's** Docker daemon (Docker-outside-of-Docker): `docker build`, `docker compose up`, `docker/build-push-action` and multi-arch builds with `docker/setup-qemu-action` all work.
+The image has the Docker CLI but no daemon. Jobs can use either:
+
+- **`DOCKER_MODE=socket`:** the **host's** Docker daemon through its socket (Docker-outside-of-Docker). Simple and fast; jobs share the host's images and containers.
+- **`DOCKER_MODE=dind`:** a daemon of their own in a privileged `docker:dind` sidecar. Jobs cannot see the host's containers or `docker inspect` the runner, and cleanup after each job is safe with several runners on one host (one sidecar each). See [Docker-in-Docker](#docker-in-docker-dind).
+
+In both modes `docker build`, `docker compose up`, `docker/build-push-action` and multi-arch builds with `docker/setup-qemu-action` work.
+
+### Host socket
 
 ```yaml
 services:
@@ -182,6 +192,21 @@ secrets:
 - **Socket permissions.** The socket's group ID differs between hosts; the entrypoint reads it at start and adds the `runner` user to a matching group.
 - **Cleanup.** With `DOCKER_PRUNE_AFTER_JOB=1`, the containers, networks and volumes a job created are removed after it, and dangling images are pruned. What existed before the job is left alone. With several runners on one host, one runner's cleanup can remove what another runner's job just created, so use it with one runner per Docker host.
 - **Security.** Access to the Docker socket is root on the host. A job can start a privileged container, mount the host filesystem, or `docker inspect` the runner container and read its environment, including `GITHUB_PAT`. `RUNNER_SUDO=0` does not help here. Use socket mode only for workflows you trust, never for public repositories that run fork PRs.
+
+### Docker-in-Docker (dind)
+
+[`docker-compose.dind.yml`](./docker-compose.dind.yml) adds a `docker:dind` sidecar to the runner:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dind.yml up -d
+```
+
+- **TLS.** The sidecar creates TLS certificates in a shared volume (`DOCKER_TLS_CERTDIR=/certs`). The entrypoint waits for them and for the daemon (`DOCKER_WAIT_TIMEOUT`), copies the client key so that only the `runner` user can read it, and sets `DOCKER_HOST`, `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH` for jobs.
+- **Same-path work directory.** The sidecar resolves bind mounts, so the work directory is a volume mounted at `/runner-work` in both containers (`RUNNER_WORKDIR=/runner-work`, set by the override).
+- **Networking.** Containers a job starts run inside the sidecar. Ports they publish are reachable from the job at `docker:<port>`, not `127.0.0.1`.
+- **Cleanup.** The override turns on `DOCKER_PRUNE_AFTER_JOB`. The daemon belongs to one runner, so this is safe. Images stay cached in the `dind-data` volume.
+- **Several runners.** `--scale runner=N` would share one sidecar. For a daemon per runner, start one compose project per runner: `docker compose -p runner-1 -f docker-compose.yml -f docker-compose.dind.yml up -d`, then `-p runner-2`, and so on.
+- **Security.** The sidecar is privileged, and a job that controls its daemon can start privileged containers in it, which can get root on the host. dind keeps jobs away from the host's daemon and from the runner container's environment (and so from `GITHUB_PAT` via `docker inspect`), but it is **not a security boundary**: trusted workflows only.
 
 ## Shutdown
 

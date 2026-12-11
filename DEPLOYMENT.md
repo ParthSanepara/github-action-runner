@@ -119,6 +119,8 @@ docker compose up -d --build
 | Container restarts about once a minute | A permanent auth error: the entrypoint waits 60s before exiting so `restart: always` does not hammer the GitHub API. Check `docker compose logs runner` |
 | `DOCKER_MODE=socket, but /var/run/docker.sock is not mounted` | Add the `/var/run/docker.sock:/var/run/docker.sock` volume (see `docker-compose.yml`) |
 | `the runner user cannot use /var/run/docker.sock` | Rootless Docker or a socket at another path: mount the daemon's actual socket at `/var/run/docker.sock` |
+| `DOCKER_MODE=dind needs DOCKER_HOST` | Use the override: `docker compose -f docker-compose.yml -f docker-compose.dind.yml up -d` (it sets `DOCKER_HOST=tcp://docker:2376`) |
+| `the Docker daemon at tcp://docker:2376 did not answer within 60s` | The dind sidecar is not running, not privileged, or does not share the `dind-certs` volume. Check `docker compose logs docker` |
 | Job containers see empty bind mounts | Mount the work directory at the same path on host and container, and set `RUNNER_WORKDIR` to it (README, "Docker in workflows") |
 | Runner registers then disappears immediately | Expected with `--ephemeral` after a job finishes; container will restart and re-register |
 | `unauthorized` from GitHub API | Regenerate PAT, make sure it has `repo` (or `admin:org`) |

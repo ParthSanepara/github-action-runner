@@ -23,9 +23,14 @@
 #                         0 = persistent runner; keeps tool caches between jobs.
 #   RUNNER_DISABLE_UPDATE 1 = pass --disableupdate (no self-update at runtime).
 #   DOCKER_MODE           none (default) | socket = use the host's Docker daemon
-#                         through a mounted /var/run/docker.sock.
+#                         through a mounted /var/run/docker.sock | dind = use a
+#                         docker:dind sidecar at DOCKER_HOST (tcp://host:port).
+#   DOCKER_CERT_PATH      dind: the sidecar's client TLS certificates
+#                         (default /certs/client; no directory = no TLS).
+#   DOCKER_WAIT_TIMEOUT   dind: seconds to wait for the sidecar (default 60).
 #   DOCKER_PRUNE_AFTER_JOB 1 = after each job, remove the containers, networks
-#                         and volumes it created (socket mode, one runner per host).
+#                         and volumes it created (socket mode: one runner per
+#                         host; dind: one runner per sidecar).
 set -euo pipefail
 
 readonly RUNNER_USER=runner
@@ -114,16 +119,23 @@ check_bool RUNNER_DISABLE_UPDATE "${runner_disable_update}"
 readonly DOCKER_SOCKET=/var/run/docker.sock
 docker_mode="${DOCKER_MODE:-none}"
 case "${docker_mode}" in
-    none|socket) ;;
-    *) die "DOCKER_MODE must be 'none' or 'socket' (got '${docker_mode}')." ;;
+    none|socket|dind) ;;
+    *) die "DOCKER_MODE must be 'none', 'socket' or 'dind' (got '${docker_mode}')." ;;
 esac
 docker_prune="${DOCKER_PRUNE_AFTER_JOB:-0}"
 check_bool DOCKER_PRUNE_AFTER_JOB "${docker_prune}"
 if [[ "${docker_mode}" == "socket" ]]; then
     [[ -S "${DOCKER_SOCKET}" ]] \
         || die "DOCKER_MODE=socket, but ${DOCKER_SOCKET} is not mounted. Add -v /var/run/docker.sock:/var/run/docker.sock."
+elif [[ "${docker_mode}" == "dind" ]]; then
+    [[ -n "${DOCKER_HOST:-}" ]] \
+        || die "DOCKER_MODE=dind needs DOCKER_HOST, the dind sidecar's address (e.g. tcp://docker:2376)."
+    [[ "${DOCKER_HOST}" =~ ^tcp://[A-Za-z0-9._-]+:[0-9]+$ ]] \
+        || die "DOCKER_MODE=dind: DOCKER_HOST must be tcp://host:port (got '${DOCKER_HOST}')."
+    docker_wait="${DOCKER_WAIT_TIMEOUT:-60}"
+    [[ "${docker_wait}" =~ ^[0-9]+$ ]] || die "DOCKER_WAIT_TIMEOUT must be a number of seconds (got '${docker_wait}')."
 elif [[ "${docker_prune}" == "1" ]]; then
-    die "DOCKER_PRUNE_AFTER_JOB=1 needs DOCKER_MODE=socket."
+    die "DOCKER_PRUNE_AFTER_JOB=1 needs DOCKER_MODE=socket or dind."
 fi
 if [[ "${docker_prune}" == "1" && -n "${ACTIONS_RUNNER_HOOK_JOB_STARTED:-}${ACTIONS_RUNNER_HOOK_JOB_COMPLETED:-}" ]]; then
     die "DOCKER_PRUNE_AFTER_JOB=1 uses the runner's job hooks, but ACTIONS_RUNNER_HOOK_JOB_STARTED/COMPLETED are already set."
@@ -178,6 +190,46 @@ if [[ "${docker_mode}" == "socket" ]]; then
     fi
     log "DOCKER_MODE=socket: using the host's Docker daemon ${docker_version}."
     warn "DOCKER_MODE=socket: jobs control the host's Docker daemon, which is root on the host, and can read the PAT (e.g. with docker inspect). Use it only for trusted workflows."
+elif [[ "${docker_mode}" == "dind" ]]; then
+    # The sidecar creates its TLS certificates when it starts, so they may
+    # appear after this container starts. They are copied for the runner
+    # user (the key is root-only in the shared volume) on every attempt
+    # until the daemon answers, so a half-written set is replaced.
+    dind_cert_src="${DOCKER_CERT_PATH:-/certs/client}"
+    dind_cert_dir="${RUNNER_HOME}/.docker/certs"
+    dind_tls=0
+    if [[ -d "${dind_cert_src}" ]]; then
+        dind_tls=1
+        export DOCKER_TLS_VERIFY=1
+        if (( is_root )); then
+            export DOCKER_CERT_PATH="${dind_cert_dir}"
+        else
+            export DOCKER_CERT_PATH="${dind_cert_src}"
+        fi
+    else
+        unset DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+        warn "DOCKER_MODE=dind: no TLS certificates at ${dind_cert_src}; connecting to ${DOCKER_HOST} without TLS. Do this only on a private network."
+    fi
+    dind_transport="without TLS"
+    (( dind_tls )) && dind_transport="with TLS"
+    log "DOCKER_MODE=dind: waiting up to ${docker_wait}s for the Docker daemon at ${DOCKER_HOST} (${dind_transport})."
+    deadline=$(( SECONDS + docker_wait ))
+    while :; do
+        if (( dind_tls && is_root )) && [[ -s "${dind_cert_src}/ca.pem" && -s "${dind_cert_src}/cert.pem" && -s "${dind_cert_src}/key.pem" ]]; then
+            install -d -m 0700 -o "${RUNNER_USER}" -g "${RUNNER_USER}" "${RUNNER_HOME}/.docker" "${dind_cert_dir}"
+            install -m 0644 -o "${RUNNER_USER}" -g "${RUNNER_USER}" "${dind_cert_src}/ca.pem" "${dind_cert_src}/cert.pem" "${dind_cert_dir}/"
+            install -m 0600 -o "${RUNNER_USER}" -g "${RUNNER_USER}" "${dind_cert_src}/key.pem" "${dind_cert_dir}/"
+        fi
+        if docker_version="$(as_runner docker version --format '{{.Server.Version}}' 2>&1)"; then
+            break
+        fi
+        if (( SECONDS >= deadline )); then
+            die "DOCKER_MODE=dind: the Docker daemon at ${DOCKER_HOST} did not answer within ${docker_wait}s: ${docker_version}"
+        fi
+        sleep 2
+    done
+    log "DOCKER_MODE=dind: using the Docker daemon ${docker_version} at ${DOCKER_HOST}."
+    warn "DOCKER_MODE=dind: jobs control a privileged Docker daemon, which can give them root on the host. It keeps jobs away from the host's daemon and this container, but it is not a security boundary: use it only for trusted workflows."
 fi
 
 # ---------------------------------------------------------------------------
@@ -320,7 +372,11 @@ trap 'on_signal INT' INT
 if [[ "${docker_prune}" == "1" ]]; then
     export ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/docker-job-started.sh
     export ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/usr/local/bin/docker-job-completed.sh
-    log "DOCKER_PRUNE_AFTER_JOB=1: containers, networks and volumes created by a job are removed after it. Use one runner per Docker host with this."
+    if [[ "${docker_mode}" == "dind" ]]; then
+        log "DOCKER_PRUNE_AFTER_JOB=1: containers, networks and volumes created by a job are removed after it. Give each runner its own dind sidecar."
+    else
+        log "DOCKER_PRUNE_AFTER_JOB=1: containers, networks and volumes created by a job are removed after it. Use one runner per Docker host with this."
+    fi
 fi
 
 set -m
