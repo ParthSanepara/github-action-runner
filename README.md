@@ -24,6 +24,7 @@ You don't need to build anything — just pull the published image.
 Use one of:
 
 - **GitHub PAT (recommended)** — classic PAT with `repo` scope (repo runner) or `admin:org` (org runner). Auto-renews on every container restart.
+- **GitHub App** — an app you own, installed on the repo or org, with repository permission **Administration: read & write** (repo runner) or organization permission **Self-hosted runners: read & write** (org runner). Not tied to a person's account; each token the container uses lasts 1 hour. See [GitHub App auth](#github-app-auth).
 - **Registration token** — one-shot, from your repo/org → **Settings → Actions → Runners → New runner**. Expires in ~1 hour.
 
 ### 2. Run it
@@ -139,6 +140,9 @@ All settings are environment variables.
 |----------|----------|---------|-------|
 | `GITHUB_PAT` | one of | — | PAT — auto-renews registration token each restart. |
 | `GITHUB_PAT_FILE` | one of | — | Path to a file holding the PAT (Docker secret). Make it readable by root only. |
+| `GITHUB_APP_ID` | one of | — | GitHub App ID (or Client ID). Needs `GITHUB_APP_PRIVATE_KEY_FILE`. See [GitHub App auth](#github-app-auth). |
+| `GITHUB_APP_PRIVATE_KEY_FILE` | with app | — | Path to the app's private key (`.pem`). Make it readable by root only. |
+| `GITHUB_APP_INSTALLATION_ID` | no | looked up | The app's installation ID on the repo/org. Looked up from `GITHUB_REPOSITORY` / `GITHUB_ORG` when not set. |
 | `RUNNER_TOKEN` | one of | — | One-shot registration token from GitHub UI. |
 | `GITHUB_REPOSITORY` | one of | — | `owner/repo` for a repo-scoped runner. |
 | `GITHUB_ORG` | one of | — | Org slug for an org-scoped runner. |
@@ -146,27 +150,63 @@ All settings are environment variables.
 | `RUNNER_LABELS` | no | `self-hosted,linux` | Comma-separated extras, e.g. `gpu,large`. |
 | `RUNNER_GROUP` | no | — | Org runner group (org scope only). |
 | `RUNNER_WORKDIR` | no | `_work` | Job checkout directory inside the container. Absolute paths are created for you. |
-| `RUNNER_SUDO` | no | `1` | `1`: jobs get passwordless sudo. `0`: no sudo, and jobs cannot read the PAT (see [Security](#security)). |
+| `RUNNER_SUDO` | no | `1` | `1`: jobs get passwordless sudo. `0`: no sudo, and jobs cannot read the PAT or app key (see [Security](#security)). |
 | `RUNNER_EPHEMERAL` | no | `1` | `1`: one job per registration, clean state every job. `0`: persistent runner that keeps its work directory and tool caches (uv, Node, npm) between jobs. |
 | `RUNNER_DISABLE_UPDATE` | no | `0` | `1`: pass `--disableupdate`, so the runner never downloads a newer version at runtime. GitHub refuses jobs once the bundled version is too old; keep the image current. |
-| `DOCKER_MODE` | no | `none` | `socket`: jobs use the host's Docker daemon through a mounted `/var/run/docker.sock` (see [Docker in workflows](#docker-in-workflows)). |
-| `DOCKER_PRUNE_AFTER_JOB` | no | `0` | `1` (socket mode): after each job, remove the containers, networks and volumes it created, and dangling images. One runner per Docker host only. |
+| `DOCKER_MODE` | no | `none` | `socket`: jobs use the host's Docker daemon through a mounted `/var/run/docker.sock`. `dind`: jobs use a `docker:dind` sidecar at `DOCKER_HOST` (see [Docker in workflows](#docker-in-workflows)). |
+| `DOCKER_HOST` | dind | — | The sidecar's address, `tcp://host:port` (e.g. `tcp://docker:2376`). |
+| `DOCKER_CERT_PATH` | no | `/certs/client` | dind: the sidecar's client TLS certificates (a shared volume). If the directory does not exist, the connection is made without TLS. |
+| `DOCKER_WAIT_TIMEOUT` | no | `60` | dind: seconds to wait for the sidecar's daemon at start. |
+| `DOCKER_PRUNE_AFTER_JOB` | no | `0` | `1` (socket or dind mode): after each job, remove the containers, networks and volumes it created, and dangling images. Socket mode: one runner per Docker host only. dind: one runner per sidecar. |
 
 ### Tools in the image
 
 From Ubuntu 24.04 LTS: `git`, `curl`, `jq`, `python3` (+ `pip`, `venv`), `build-essential` (gcc, make), `openssl`, `xz-utils`, `gnupg`, `zip`/`unzip`, `sudo`. From the vendors' stable channels: Docker CLI with the `compose` and `buildx` plugins, and GitHub CLI (`gh`). The **slim** variant has neither `build-essential` nor the Docker CLI.
+
+### GitHub App auth
+
+A GitHub App replaces the long-lived PAT tied to one person's account. The container signs a JWT with the app's private key, exchanges it for an installation token (valid 1 hour, limited to runner administration and, for a repo runner, to that one repository), and mints the registration and removal tokens with it.
+
+1. **Settings → Developer settings → GitHub Apps → New GitHub App** (under the org for org runners). No webhook or callback URL is needed.
+2. Permissions: repository **Administration: Read and write** (repo runner) or organization **Self-hosted runners: Read and write** (org runner).
+3. Generate a private key (`.pem`) and note the **App ID**.
+4. **Install App** on the repository or organization.
+
+```yaml
+services:
+  runner:
+    image: ghcr.io/parthsanepara/github-action-runner:latest
+    restart: always
+    environment:
+      GITHUB_APP_ID: "123456"
+      GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/gh_app_key
+      GITHUB_ORG: my-org
+    secrets: [gh_app_key]
+secrets:
+  gh_app_key:
+    file: ./gh_app_key.pem   # sudo chown root:root gh_app_key.pem && sudo chmod 600 gh_app_key.pem
+```
+
 ## Security
 
-The container starts as root under [tini](https://github.com/krallin/tini), mints a registration token with the PAT, and then runs the runner and every job as the unprivileged `runner` user with `GITHUB_PAT`, `GITHUB_PAT_FILE` and `RUNNER_TOKEN` removed from its environment. The PAT is passed to `curl` on stdin, never on a command line.
+The container starts as root under [tini](https://github.com/krallin/tini), mints a registration token with the PAT or GitHub App, and then runs the runner and every job as the unprivileged `runner` user with `GITHUB_PAT`, `GITHUB_PAT_FILE`, `GITHUB_APP_PRIVATE_KEY_FILE` and `RUNNER_TOKEN` removed from its environment. Credentials are passed to `curl` on stdin, never on a command line.
 
 - **`RUNNER_SUDO=1` (default):** jobs can `sudo`, which makes them root in the container, and root can read the PAT (for example from `/proc/1/environ`). Use this only where you trust every workflow that can run on the runner.
 - **`RUNNER_SUDO=0`:** jobs cannot read the PAT. Recommended for public repositories, where pull requests from forks can run code on your runner.
-- With `GITHUB_PAT_FILE`, keep the file on the host owned by root with mode `600`; the container warns at start if the `runner` user can read it.
+- With `GITHUB_PAT_FILE` or `GITHUB_APP_PRIVATE_KEY_FILE`, keep the file on the host owned by root with mode `600`; the container warns at start if the `runner` user can read it. With `RUNNER_SUDO=1`, jobs can still read it as root.
+- A GitHub App limits what a leaked credential exposes: the private key can only act as the app (runner administration on the repos or org it is installed on), and the installation tokens the container mints expire after an hour.
 - A one-shot `RUNNER_TOKEN` stays in the entrypoint's memory for deregistration; it expires after about an hour.
 
 ## Docker in workflows
 
-The image has the Docker CLI but no daemon. With `DOCKER_MODE=socket`, jobs use the **host's** Docker daemon (Docker-outside-of-Docker): `docker build`, `docker compose up`, `docker/build-push-action` and multi-arch builds with `docker/setup-qemu-action` all work.
+The image has the Docker CLI but no daemon. Jobs can use either:
+
+- **`DOCKER_MODE=socket`:** the **host's** Docker daemon through its socket (Docker-outside-of-Docker). Simple and fast; jobs share the host's images and containers.
+- **`DOCKER_MODE=dind`:** a daemon of their own in a privileged `docker:dind` sidecar. Jobs cannot see the host's containers or `docker inspect` the runner, and cleanup after each job is safe with several runners on one host (one sidecar each). See [Docker-in-Docker](#docker-in-docker-dind).
+
+In both modes `docker build`, `docker compose up`, `docker/build-push-action` and multi-arch builds with `docker/setup-qemu-action` work.
+
+### Host socket
 
 ```yaml
 services:
@@ -196,6 +236,21 @@ secrets:
 - **Socket permissions.** The socket's group ID differs between hosts; the entrypoint reads it at start and adds the `runner` user to a matching group.
 - **Cleanup.** With `DOCKER_PRUNE_AFTER_JOB=1`, the containers, networks and volumes a job created are removed after it, and dangling images are pruned. What existed before the job is left alone. With several runners on one host, one runner's cleanup can remove what another runner's job just created, so use it with one runner per Docker host.
 - **Security.** Access to the Docker socket is root on the host. A job can start a privileged container, mount the host filesystem, or `docker inspect` the runner container and read its environment, including `GITHUB_PAT`. `RUNNER_SUDO=0` does not help here. Use socket mode only for workflows you trust, never for public repositories that run fork PRs.
+
+### Docker-in-Docker (dind)
+
+[`docker-compose.dind.yml`](./docker-compose.dind.yml) adds a `docker:dind` sidecar to the runner:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dind.yml up -d
+```
+
+- **TLS.** The sidecar creates TLS certificates in a shared volume (`DOCKER_TLS_CERTDIR=/certs`). The entrypoint waits for them and for the daemon (`DOCKER_WAIT_TIMEOUT`), copies the client key so that only the `runner` user can read it, and sets `DOCKER_HOST`, `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH` for jobs.
+- **Same-path work directory.** The sidecar resolves bind mounts, so the work directory is a volume mounted at `/runner-work` in both containers (`RUNNER_WORKDIR=/runner-work`, set by the override).
+- **Networking.** Containers a job starts run inside the sidecar. Ports they publish are reachable from the job at `docker:<port>`, not `127.0.0.1`.
+- **Cleanup.** The override turns on `DOCKER_PRUNE_AFTER_JOB`. The daemon belongs to one runner, so this is safe. Images stay cached in the `dind-data` volume.
+- **Several runners.** `--scale runner=N` would share one sidecar. For a daemon per runner, start one compose project per runner: `docker compose -p runner-1 -f docker-compose.yml -f docker-compose.dind.yml up -d`, then `-p runner-2`, and so on.
+- **Security.** The sidecar is privileged, and a job that controls its daemon can start privileged containers in it, which can get root on the host. dind keeps jobs away from the host's daemon and from the runner container's environment (and so from `GITHUB_PAT` via `docker inspect`), but it is **not a security boundary**: trusted workflows only.
 
 ## Shutdown
 

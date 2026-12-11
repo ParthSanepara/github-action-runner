@@ -74,7 +74,12 @@ expect_error() {
     fi
 }
 expect_error "no auth" "Set either GITHUB_PAT" -e GITHUB_REPOSITORY=a/b
-expect_error "PAT and RUNNER_TOKEN" "not both" -e GITHUB_PAT=x -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b
+expect_error "PAT and RUNNER_TOKEN" "Set only one auth method (got GITHUB_PAT and RUNNER_TOKEN)" -e GITHUB_PAT=x -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b
+expect_error "app ID without key file" "needs both GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY_FILE" -e GITHUB_APP_ID=1 -e GITHUB_REPOSITORY=a/b
+expect_error "invalid app ID" "GITHUB_APP_ID must be the app's numeric App ID or its Client ID" -e GITHUB_APP_ID=my-app -e GITHUB_APP_PRIVATE_KEY_FILE=/etc/hostname -e GITHUB_REPOSITORY=a/b
+expect_error "invalid installation ID" "GITHUB_APP_INSTALLATION_ID must be numeric" -e GITHUB_APP_ID=1 -e GITHUB_APP_INSTALLATION_ID=x -e GITHUB_APP_PRIVATE_KEY_FILE=/etc/hostname -e GITHUB_REPOSITORY=a/b
+expect_error "missing app key file" "does not exist or is not readable" -e GITHUB_APP_ID=1 -e GITHUB_APP_PRIVATE_KEY_FILE=/nope -e GITHUB_REPOSITORY=a/b
+expect_error "app key file is not a key" "is not a valid private key" -e GITHUB_APP_ID=1 -e GITHUB_APP_PRIVATE_KEY_FILE=/etc/hostname -e GITHUB_REPOSITORY=a/b
 expect_error "GITHUB_PAT and GITHUB_PAT_FILE" "GITHUB_PAT or GITHUB_PAT_FILE, not both" -e GITHUB_PAT=x -e GITHUB_PAT_FILE=/etc/hostname -e GITHUB_REPOSITORY=a/b
 expect_error "missing GITHUB_PAT_FILE" "does not exist or is not readable" -e GITHUB_PAT_FILE=/nope -e GITHUB_REPOSITORY=a/b
 expect_error "no scope" "Set either GITHUB_REPOSITORY or GITHUB_ORG" -e RUNNER_TOKEN=y
@@ -83,10 +88,15 @@ expect_error "repo given as URL" "must be 'owner/repo'" -e RUNNER_TOKEN=y -e GIT
 expect_error "invalid org" "must be an organization name" -e RUNNER_TOKEN=y -e GITHUB_ORG=-bad
 expect_error "invalid RUNNER_SUDO" "RUNNER_SUDO must be 0 or 1" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e RUNNER_SUDO=yes
 expect_error "invalid RUNNER_EPHEMERAL" "RUNNER_EPHEMERAL must be 0 or 1" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e RUNNER_EPHEMERAL=no
-expect_error "invalid DOCKER_MODE" "DOCKER_MODE must be 'none' or 'socket'" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind
+expect_error "invalid DOCKER_MODE" "DOCKER_MODE must be 'none', 'socket' or 'dind'" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=podman
 if [[ "${VARIANT}" == slim ]]; then
     expect_error "slim: socket mode is refused" "the slim image does not have" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=socket
+    expect_error "slim: dind mode is refused" "the slim image does not have" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind -e DOCKER_HOST=tcp://docker:2376
 else
+    expect_error "dind mode without DOCKER_HOST" "DOCKER_MODE=dind needs DOCKER_HOST" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind
+    expect_error "dind mode with a unix DOCKER_HOST" "DOCKER_HOST must be tcp://host:port" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind -e DOCKER_HOST=unix:///var/run/docker.sock
+    expect_error "dind mode, invalid DOCKER_WAIT_TIMEOUT" "DOCKER_WAIT_TIMEOUT must be a number" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind -e DOCKER_HOST=tcp://docker:2376 -e DOCKER_WAIT_TIMEOUT=soon
+    expect_error "dind mode, no daemon" "did not answer within 2s" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind -e DOCKER_HOST=tcp://127.0.0.1:2376 -e DOCKER_WAIT_TIMEOUT=2
     expect_error "socket mode without socket" "/var/run/docker.sock is not mounted" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=socket
 fi
 expect_error "prune without socket mode" "DOCKER_PRUNE_AFTER_JOB=1 needs DOCKER_MODE=socket" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_PRUNE_AFTER_JOB=1
@@ -159,6 +169,37 @@ for sudo in 1 0; do
     fi
     docker rm -f "${c}" >/dev/null
 done
+
+# ---------------------------------------------------------------------------
+echo "== GitHub App auth (throwaway key, unknown app ID: GitHub answers 404)"
+keydir="$(mktemp -d)"
+openssl genrsa -out "${keydir}/app.pem" 2048 2>/dev/null
+chmod 644 "${keydir}/app.pem"   # the container's root must read it whatever the host uid
+for lookup in auto 1; do
+    c="${PREFIX}-app-${lookup}"
+    install_id=()
+    [[ "${lookup}" != auto ]] && install_id=(-e GITHUB_APP_INSTALLATION_ID="${lookup}")
+    docker run -d --name "${c}" -v "${keydir}/app.pem:/run/secrets/app.pem:ro" \
+        -e GITHUB_APP_ID=1 -e GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/app.pem "${install_id[@]}" \
+        -e GITHUB_REPOSITORY=octocat/hello-world "${IMAGE}" >/dev/null
+    if ! wait_for_log "${c}" "Waiting 60s before exiting" 60; then
+        fail "app (installation ${lookup}): 404 is reported and the restart loop is slowed"
+        continue
+    fi
+    pass "app (installation ${lookup}): 404 is reported and the restart loop is slowed"
+    logs="$(docker logs "${c}" 2>&1)"
+    if [[ "${lookup}" == auto ]]; then
+        check "app: installation is looked up when not given" grep -q "refused the app installation lookup request: HTTP 404 - Integration not found" <<<"${logs}"
+    else
+        check "app: given installation ID is used directly" grep -q "refused the installation-token request: HTTP 404 - Integration not found" <<<"${logs}"
+    fi
+    check "app (installation ${lookup}): app-specific hint is shown" grep -q "no GitHub App has the ID '1'" <<<"${logs}"
+    check "app (installation ${lookup}): sudo warning names the app key" grep -q "can therefore read the GitHub App's private key" <<<"${logs}"
+    check "app (installation ${lookup}): private key not in the logs" lacks "PRIVATE KEY" "${logs}"
+    check "app (installation ${lookup}): JWT not in the logs" lacks "eyJhbGciOi" "${logs}"
+    docker rm -f "${c}" >/dev/null
+done
+rm -rf "${keydir}"
 
 # ---------------------------------------------------------------------------
 echo "== Lifecycle (stub config.sh / run.sh)"
@@ -243,6 +284,38 @@ else
     check "prune: job's volume removed" bash -c "! docker volume inspect '${PREFIX}-vol' >/dev/null 2>&1"
     check "prune: container from before the job is kept" quiet docker inspect "${PREFIX}-keep"
     check "socket mode: no unexpected errors" lacks "unexpected failure" "${logs}"
+fi
+
+# ---------------------------------------------------------------------------
+echo "== Docker-in-Docker mode (stub runner, docker:dind sidecar)"
+if [[ "${VARIANT}" == slim ]]; then
+    echo "  skip slim image has no Docker CLI"
+elif [[ ! -S /var/run/docker.sock ]]; then
+    echo "  skip /var/run/docker.sock not available"
+else
+    net="${PREFIX}-dindnet"
+    docker network create "${net}" >/dev/null
+    # Same volumes as docker-compose.dind.yml: TLS certificates and a work
+    # directory at the same path in the runner and the sidecar.
+    docker run -d --privileged --name "${PREFIX}-dind" --network "${net}" --network-alias docker \
+        -e DOCKER_TLS_CERTDIR=/certs -v "${PREFIX}-certs:/certs" -v "${PREFIX}-work:/runner-work" \
+        docker:dind >/dev/null
+    # The job writes a file in the work directory and reads it back through a
+    # bind mount in a container on the sidecar: proves the same-path setup.
+    c="${PREFIX}-dindrun"
+    start_stub "${c}" --network "${net}" -e DOCKER_MODE=dind -e DOCKER_HOST=tcp://docker:2376 \
+        -v "${PREFIX}-certs:/certs:ro" -v "${PREFIX}-work:/runner-work" -e RUNNER_WORKDIR=/runner-work \
+        -e DOCKER_PRUNE_AFTER_JOB=1 -e FAKE_JOB=1 \
+        -e FAKE_JOB_SCRIPT="echo same-path-ok > /runner-work/probe && docker run --rm -v /runner-work:/w busybox:stable cat /w/probe && docker run -d --name dind-jobctr busybox:stable sleep 300 >/dev/null && echo \"certkey: \$(stat -c '%U %a' \"\${DOCKER_CERT_PATH}/key.pem\")\""
+    wait_for_log "${c}" "job done" 120 >/dev/null
+    logs="$(docker logs "${c}" 2>&1)"
+    check "dind: daemon found over TLS" grep -q "waiting up to 60s for the Docker daemon at tcp://docker:2376 (with TLS)" <<<"${logs}"
+    check "dind: runner reports the sidecar's daemon" grep -q "using the Docker daemon .* at tcp://docker:2376" <<<"${logs}"
+    check "dind: bind mounts from the work directory reach job containers" grep -q "^same-path-ok" <<<"${logs}"
+    check "dind: prune removes the job's container" grep -q "Removed 1 containers" <<<"${logs}"
+    check "dind: job containers run on the sidecar, not the host" bash -c "! docker inspect dind-jobctr >/dev/null 2>&1"
+    check "dind: client key copied for the runner user only (mode 600)" grep -q "^certkey: runner 600" <<<"${logs}"
+    check "dind: no unexpected errors" lacks "unexpected failure" "${logs}"
 fi
 
 docker rmi -f "${STUB_IMAGE}" >/dev/null 2>&1
