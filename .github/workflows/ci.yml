@@ -2,9 +2,10 @@ name: CI
 
 # Branch model: feature branches → develop (integration) → main (releases).
 on:
+  # No paths-ignore on PRs: the checks are required by branch protection, and
+  # a skipped workflow would leave docs-only PRs waiting forever.
   pull_request:
     branches: [develop, main]
-    paths-ignore: ['**.md', 'LICENSE', '.env.example']
   push:
     branches: [develop, main]
     paths-ignore: ['**.md', 'LICENSE', '.env.example']
