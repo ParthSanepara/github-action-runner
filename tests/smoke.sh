@@ -146,7 +146,7 @@ for sudo in 1 0; do
 done
 
 # ---------------------------------------------------------------------------
-echo "== GitHub App auth (throwaway key, GitHub answers 401)"
+echo "== GitHub App auth (throwaway key, unknown app ID: GitHub answers 404)"
 keydir="$(mktemp -d)"
 openssl genrsa -out "${keydir}/app.pem" 2048 2>/dev/null
 chmod 644 "${keydir}/app.pem"   # the container's root must read it whatever the host uid
@@ -158,17 +158,17 @@ for lookup in auto 1; do
         -e GITHUB_APP_ID=1 -e GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/app.pem "${install_id[@]}" \
         -e GITHUB_REPOSITORY=octocat/hello-world "${IMAGE}" >/dev/null
     if ! wait_for_log "${c}" "Waiting 60s before exiting" 60; then
-        fail "app (installation ${lookup}): 401 is reported and the restart loop is slowed"
+        fail "app (installation ${lookup}): 404 is reported and the restart loop is slowed"
         continue
     fi
-    pass "app (installation ${lookup}): 401 is reported and the restart loop is slowed"
+    pass "app (installation ${lookup}): 404 is reported and the restart loop is slowed"
     logs="$(docker logs "${c}" 2>&1)"
     if [[ "${lookup}" == auto ]]; then
-        check "app: installation is looked up when not given" grep -q "refused the app installation lookup request: HTTP 401" <<<"${logs}"
+        check "app: installation is looked up when not given" grep -q "refused the app installation lookup request: HTTP 404 - Integration not found" <<<"${logs}"
     else
-        check "app: given installation ID is used directly" grep -q "refused the installation-token request: HTTP 401" <<<"${logs}"
+        check "app: given installation ID is used directly" grep -q "refused the installation-token request: HTTP 404 - Integration not found" <<<"${logs}"
     fi
-    check "app (installation ${lookup}): app-specific hint is shown" grep -q "GITHUB_APP_ID or the private key is wrong" <<<"${logs}"
+    check "app (installation ${lookup}): app-specific hint is shown" grep -q "no GitHub App has the ID '1'" <<<"${logs}"
     check "app (installation ${lookup}): sudo warning names the app key" grep -q "can therefore read the GitHub App's private key" <<<"${logs}"
     check "app (installation ${lookup}): private key not in the logs" lacks "PRIVATE KEY" "${logs}"
     check "app (installation ${lookup}): JWT not in the logs" lacks "eyJhbGciOi" "${logs}"

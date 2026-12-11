@@ -123,7 +123,8 @@ docker compose up -d --build
 | `Set either GITHUB_PAT (recommended), GITHUB_PAT_FILE, GITHUB_APP_ID with GITHUB_APP_PRIVATE_KEY_FILE, or RUNNER_TOKEN` | `.env` is missing or all of them are blank |
 | `Set only one auth method (got ...)` | More than one of the PAT, app and `RUNNER_TOKEN` settings is filled in; keep one |
 | `refused the app installation lookup request: HTTP 401` / `installation-token ... HTTP 401` | Wrong `GITHUB_APP_ID` or private key, the key was deleted from the app, or the host clock is off |
-| `refused the app installation lookup request: HTTP 404` | The app is not installed on the repo/org |
+| `... HTTP 404 - Integration not found` | `GITHUB_APP_ID` does not match any GitHub App |
+| `refused the app installation lookup request: HTTP 404` (other message) | The app is not installed on the repo/org |
 | `refused the installation-token request: HTTP 422` | The installation lacks the runner permission (approve changed permissions on the installation), or does not include the repo |
 | `GitHub refused the registration-token request: HTTP 401` | PAT is invalid, expired or revoked |
 | `... HTTP 403` | PAT lacks scope (`repo` / `admin:org`), or is not SSO-authorized for the org |

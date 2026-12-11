@@ -230,14 +230,20 @@ fi
 # GitHub API: mint registration / removal tokens
 # ---------------------------------------------------------------------------
 
-# auth_hint <status>: explain a refused request for the configured auth method.
+# auth_hint <status> <message>: explain a refused request for the configured auth method.
 auth_hint() {
     local target="${GITHUB_REPOSITORY:-${GITHUB_ORG:-}}"
     if [[ "${auth_method}" == app ]]; then
         case "$1" in
             401) warn "Hint: GITHUB_APP_ID or the private key is wrong, the key was deleted from the app, or the host clock is off by more than a minute." ;;
             403) warn "Hint: the app lacks the permission: repository 'Administration: read & write' (repo runner) or organization 'Self-hosted runners: read & write' (org runner). After changing an app's permissions, approve them on the installation." ;;
-            404) warn "Hint: the app is not installed on '${target}', or GITHUB_APP_INSTALLATION_ID is wrong." ;;
+            404)
+                if [[ "$2" == "Integration not found" ]]; then
+                    warn "Hint: no GitHub App has the ID '${app_id}'; check GITHUB_APP_ID (App ID or Client ID on the app's settings page)."
+                else
+                    warn "Hint: the app is not installed on '${target}', or GITHUB_APP_INSTALLATION_ID is wrong."
+                fi
+                ;;
             422) warn "Hint: the installation does not grant the needed permission, or does not include the repository '${target}'." ;;
         esac
     else
@@ -290,7 +296,7 @@ api_call() {
                 ;;
             *)
                 warn "GitHub refused the ${what} request: HTTP ${status}${message:+ - $message}"
-                auth_hint "${status}"
+                auth_hint "${status}" "${message}"
                 return 2
                 ;;
         esac
