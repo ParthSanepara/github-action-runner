@@ -4,7 +4,7 @@ name: Runner bump
 # updates RUNNER_VERSION and both per-arch SHA-256 sums in the Dockerfile.
 on:
   schedule:
-    - cron: '17 6 * * *'   # daily, 06:17 UTC
+    - cron: '17 6 * * 1'   # weekly, Monday 06:17 UTC
   workflow_dispatch:
 
 permissions:

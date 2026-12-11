@@ -203,7 +203,7 @@ It refuses to run from any other branch, except with **dry run** checked: that b
 
 ### Keeping dependencies current
 
-- **actions/runner:** the *Runner bump* workflow checks daily for a new release and opens a PR against `develop` that updates `RUNNER_VERSION` and both checksums (cross-checked against the release notes).
+- **actions/runner:** the *Runner bump* workflow checks weekly (Mondays) for a new release and opens a PR against `develop` that updates `RUNNER_VERSION` and both checksums (cross-checked against the release notes).
 - **Base image and actions:** Dependabot opens weekly PRs against `develop` for the pinned `ubuntu:24.04` digest and the SHA-pinned actions (grouped into one PR).
 
 ## Contributing
