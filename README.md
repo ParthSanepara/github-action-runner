@@ -317,7 +317,7 @@ See [DEPLOYMENT.md](./DEPLOYMENT.md) for the full local-dev workflow and [`.env.
 
 Releases are cut from `main` only. Merge `develop` into `main` with a PR, then either:
 
-- **push a tag** on `main`: `git checkout main && git pull && git tag v1.2.0 && git push origin v1.2.0`. The version comes from the tag; both registries, both platforms, and `:latest` unless it is a pre-release (`v1.2.0-rc1`). A tag on a commit that is not on `main` fails the run; or
+- **push a tag** on `main`: `git checkout main && git pull && git tag v1.2.0 && git push origin v1.2.0`. The version comes from the tag; both registries, both platforms and both variants; `:latest` and `:slim` move only for a final release, never for a pre-release (`v1.2.0-rc1`). A tag on a commit that is not on `main` fails the run; or
 - go to **Actions → Release → Run workflow**, choose `main` and supply a semver version (this also lets you pick registries, platforms and `:latest`).
 
 The workflow:

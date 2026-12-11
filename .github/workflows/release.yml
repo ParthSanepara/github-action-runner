@@ -24,7 +24,7 @@ on:
         default: true
         type: boolean
       mark_latest:
-        description: 'Also tag as :latest (and mark the GitHub Release as latest)'
+        description: 'Also tag as :latest and :slim, and mark the GitHub Release as latest (ignored for pre-releases)'
         required: true
         default: true
         type: boolean
@@ -92,6 +92,11 @@ jobs:
           if [[ ! "${PLATFORMS}" =~ ^linux/(amd64|arm64)(,linux/(amd64|arm64))*$ ]]; then
             echo "::error::Platforms must be a comma-separated list of linux/amd64 and linux/arm64"
             exit 1
+          fi
+          # A pre-release (1.2.0-rc1) never moves :latest or :slim.
+          if [[ "${VERSION}" == *-* && "${MARK_LATEST}" == "true" ]]; then
+            echo "::notice::${VERSION} is a pre-release: :latest and :slim are left unchanged."
+            MARK_LATEST=false
           fi
           for name in VERSION PUSH_DOCKERHUB PUSH_GHCR MARK_LATEST PLATFORMS DRY_RUN; do
             echo "${name}=${!name}" >> "$GITHUB_ENV"
