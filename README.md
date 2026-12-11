@@ -95,7 +95,7 @@ Tags follow the **image release version**, not the underlying actions/runner ver
 
 ## Verifying images
 
-Released images are signed with [cosign](https://github.com/sigstore/cosign) (keyless, from the Release workflow on `main`) and carry an SBOM and SLSA provenance attestation:
+Released images are signed with [cosign](https://github.com/sigstore/cosign) (keyless, from the Release workflow on `main`) and carry an SBOM and SLSA provenance attestation. Signatures use cosign v3's bundle format, so verify with **cosign v3 or newer**:
 
 ```bash
 cosign verify ghcr.io/parthsanepara/github-action-runner:1.0.0 \
