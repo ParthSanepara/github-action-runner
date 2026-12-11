@@ -8,6 +8,7 @@ Get a self-hosted GitHub Actions runner up in ~5 minutes.
 - A GitHub repo or org where you can add a self-hosted runner
 - One of:
   - A **Personal Access Token** (recommended) — auto-renews, runner can restart forever
+  - A **GitHub App** — not tied to a person's account, short-lived tokens
   - A **registration token** — one-shot, expires in ~1 hour
 
 ## 1. Get your auth token
@@ -19,6 +20,13 @@ Get a self-hosted GitHub Actions runner up in ~5 minutes.
    - Repo runner: `repo`
    - Org runner: `admin:org`
 3. Copy the `ghp_...` value.
+
+### Option A2 — GitHub App
+
+1. Create a GitHub App (your account's or the org's **Settings → Developer settings → GitHub Apps**) with repository permission **Administration: Read and write** (repo runner) or organization permission **Self-hosted runners: Read and write** (org runner).
+2. Generate a private key, save it as `gh_app_key.pem` next to `docker-compose.yml`, then `sudo chown root:root gh_app_key.pem && sudo chmod 600 gh_app_key.pem`.
+3. Install the app on the repo or org, and note the **App ID**.
+4. In `.env`, set `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/gh_app_key`, and uncomment the `gh_app_key` secret in `docker-compose.yml`.
 
 ### Option B — Registration token (one-shot)
 
@@ -33,7 +41,7 @@ cp .env.example .env
 nano .env   # or your editor of choice
 ```
 
-Fill in **one** of `GITHUB_PAT` or `RUNNER_TOKEN`, and confirm `GITHUB_REPOSITORY` (or switch to `GITHUB_ORG`).
+Fill in **one** of `GITHUB_PAT`, the `GITHUB_APP_*` settings or `RUNNER_TOKEN`, and confirm `GITHUB_REPOSITORY` (or switch to `GITHUB_ORG`).
 
 Verify it's there:
 
@@ -112,7 +120,11 @@ docker compose up -d --build
 
 | Symptom | Fix |
 |---------|-----|
-| `Set either GITHUB_PAT (recommended), GITHUB_PAT_FILE or RUNNER_TOKEN` | `.env` is missing or all of them are blank |
+| `Set either GITHUB_PAT (recommended), GITHUB_PAT_FILE, GITHUB_APP_ID with GITHUB_APP_PRIVATE_KEY_FILE, or RUNNER_TOKEN` | `.env` is missing or all of them are blank |
+| `Set only one auth method (got ...)` | More than one of the PAT, app and `RUNNER_TOKEN` settings is filled in; keep one |
+| `refused the app installation lookup request: HTTP 401` / `installation-token ... HTTP 401` | Wrong `GITHUB_APP_ID` or private key, the key was deleted from the app, or the host clock is off |
+| `refused the app installation lookup request: HTTP 404` | The app is not installed on the repo/org |
+| `refused the installation-token request: HTTP 422` | The installation lacks the runner permission (approve changed permissions on the installation), or does not include the repo |
 | `GitHub refused the registration-token request: HTTP 401` | PAT is invalid, expired or revoked |
 | `... HTTP 403` | PAT lacks scope (`repo` / `admin:org`), or is not SSO-authorized for the org |
 | `... HTTP 404` | `GITHUB_REPOSITORY` / `GITHUB_ORG` is wrong, or the PAT cannot administer it |

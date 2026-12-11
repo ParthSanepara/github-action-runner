@@ -24,6 +24,7 @@ You don't need to build anything — just pull the published image.
 Use one of:
 
 - **GitHub PAT (recommended)** — classic PAT with `repo` scope (repo runner) or `admin:org` (org runner). Auto-renews on every container restart.
+- **GitHub App** — an app you own, installed on the repo or org, with repository permission **Administration: read & write** (repo runner) or organization permission **Self-hosted runners: read & write** (org runner). Not tied to a person's account; each token the container uses lasts 1 hour. See [GitHub App auth](#github-app-auth).
 - **Registration token** — one-shot, from your repo/org → **Settings → Actions → Runners → New runner**. Expires in ~1 hour.
 
 ### 2. Run it
@@ -125,6 +126,9 @@ All settings are environment variables.
 |----------|----------|---------|-------|
 | `GITHUB_PAT` | one of | — | PAT — auto-renews registration token each restart. |
 | `GITHUB_PAT_FILE` | one of | — | Path to a file holding the PAT (Docker secret). Make it readable by root only. |
+| `GITHUB_APP_ID` | one of | — | GitHub App ID (or Client ID). Needs `GITHUB_APP_PRIVATE_KEY_FILE`. See [GitHub App auth](#github-app-auth). |
+| `GITHUB_APP_PRIVATE_KEY_FILE` | with app | — | Path to the app's private key (`.pem`). Make it readable by root only. |
+| `GITHUB_APP_INSTALLATION_ID` | no | looked up | The app's installation ID on the repo/org. Looked up from `GITHUB_REPOSITORY` / `GITHUB_ORG` when not set. |
 | `RUNNER_TOKEN` | one of | — | One-shot registration token from GitHub UI. |
 | `GITHUB_REPOSITORY` | one of | — | `owner/repo` for a repo-scoped runner. |
 | `GITHUB_ORG` | one of | — | Org slug for an org-scoped runner. |
@@ -132,7 +136,7 @@ All settings are environment variables.
 | `RUNNER_LABELS` | no | `self-hosted,linux` | Comma-separated extras, e.g. `gpu,large`. |
 | `RUNNER_GROUP` | no | — | Org runner group (org scope only). |
 | `RUNNER_WORKDIR` | no | `_work` | Job checkout directory inside the container. Absolute paths are created for you. |
-| `RUNNER_SUDO` | no | `1` | `1`: jobs get passwordless sudo. `0`: no sudo, and jobs cannot read the PAT (see [Security](#security)). |
+| `RUNNER_SUDO` | no | `1` | `1`: jobs get passwordless sudo. `0`: no sudo, and jobs cannot read the PAT or app key (see [Security](#security)). |
 | `RUNNER_EPHEMERAL` | no | `1` | `1`: one job per registration, clean state every job. `0`: persistent runner that keeps its work directory and tool caches (uv, Node, npm) between jobs. |
 | `RUNNER_DISABLE_UPDATE` | no | `0` | `1`: pass `--disableupdate`, so the runner never downloads a newer version at runtime. GitHub refuses jobs once the bundled version is too old; keep the image current. |
 | `DOCKER_MODE` | no | `none` | `socket`: jobs use the host's Docker daemon through a mounted `/var/run/docker.sock` (see [Docker in workflows](#docker-in-workflows)). |
@@ -141,13 +145,38 @@ All settings are environment variables.
 ### Tools in the image
 
 From Ubuntu 24.04 LTS: `git`, `curl`, `jq`, `python3` (+ `pip`, `venv`), `build-essential` (gcc, make), `openssl`, `xz-utils`, `gnupg`, `zip`/`unzip`, `sudo`. From the vendors' stable channels: Docker CLI with the `compose` and `buildx` plugins, and GitHub CLI (`gh`).
+### GitHub App auth
+
+A GitHub App replaces the long-lived PAT tied to one person's account. The container signs a JWT with the app's private key, exchanges it for an installation token (valid 1 hour, limited to runner administration and, for a repo runner, to that one repository), and mints the registration and removal tokens with it.
+
+1. **Settings → Developer settings → GitHub Apps → New GitHub App** (under the org for org runners). No webhook or callback URL is needed.
+2. Permissions: repository **Administration: Read and write** (repo runner) or organization **Self-hosted runners: Read and write** (org runner).
+3. Generate a private key (`.pem`) and note the **App ID**.
+4. **Install App** on the repository or organization.
+
+```yaml
+services:
+  runner:
+    image: ghcr.io/parthsanepara/github-action-runner:latest
+    restart: always
+    environment:
+      GITHUB_APP_ID: "123456"
+      GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/gh_app_key
+      GITHUB_ORG: my-org
+    secrets: [gh_app_key]
+secrets:
+  gh_app_key:
+    file: ./gh_app_key.pem   # sudo chown root:root gh_app_key.pem && sudo chmod 600 gh_app_key.pem
+```
+
 ## Security
 
-The container starts as root under [tini](https://github.com/krallin/tini), mints a registration token with the PAT, and then runs the runner and every job as the unprivileged `runner` user with `GITHUB_PAT`, `GITHUB_PAT_FILE` and `RUNNER_TOKEN` removed from its environment. The PAT is passed to `curl` on stdin, never on a command line.
+The container starts as root under [tini](https://github.com/krallin/tini), mints a registration token with the PAT or GitHub App, and then runs the runner and every job as the unprivileged `runner` user with `GITHUB_PAT`, `GITHUB_PAT_FILE`, `GITHUB_APP_PRIVATE_KEY_FILE` and `RUNNER_TOKEN` removed from its environment. Credentials are passed to `curl` on stdin, never on a command line.
 
 - **`RUNNER_SUDO=1` (default):** jobs can `sudo`, which makes them root in the container, and root can read the PAT (for example from `/proc/1/environ`). Use this only where you trust every workflow that can run on the runner.
 - **`RUNNER_SUDO=0`:** jobs cannot read the PAT. Recommended for public repositories, where pull requests from forks can run code on your runner.
-- With `GITHUB_PAT_FILE`, keep the file on the host owned by root with mode `600`; the container warns at start if the `runner` user can read it.
+- With `GITHUB_PAT_FILE` or `GITHUB_APP_PRIVATE_KEY_FILE`, keep the file on the host owned by root with mode `600`; the container warns at start if the `runner` user can read it. With `RUNNER_SUDO=1`, jobs can still read it as root.
+- A GitHub App limits what a leaked credential exposes: the private key can only act as the app (runner administration on the repos or org it is installed on), and the installation tokens the container mints expire after an hour.
 - A one-shot `RUNNER_TOKEN` stays in the entrypoint's memory for deregistration; it expires after about an hour.
 
 ## Docker in workflows
