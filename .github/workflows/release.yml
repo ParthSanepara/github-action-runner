@@ -30,6 +30,7 @@ on:
 
 env:
   IMAGE_NAME: github-action-runner
+  DOCKERHUB_NAMESPACE: parthsanepara
 
 jobs:
   release:
@@ -61,8 +62,8 @@ jobs:
         run: |
           tags=""
           if [[ "${{ inputs.push_dockerhub }}" == "true" ]]; then
-            tags+="${{ secrets.DOCKERHUB_USERNAME }}/${IMAGE_NAME}:${{ inputs.version }}\n"
-            [[ "${{ inputs.mark_latest }}" == "true" ]] && tags+="${{ secrets.DOCKERHUB_USERNAME }}/${IMAGE_NAME}:latest\n"
+            tags+="${DOCKERHUB_NAMESPACE}/${IMAGE_NAME}:${{ inputs.version }}\n"
+            [[ "${{ inputs.mark_latest }}" == "true" ]] && tags+="${DOCKERHUB_NAMESPACE}/${IMAGE_NAME}:latest\n"
           fi
           if [[ "${{ inputs.push_ghcr }}" == "true" ]]; then
             tags+="ghcr.io/parthsanepara/${IMAGE_NAME}:${{ inputs.version }}\n"
@@ -114,6 +115,18 @@ jobs:
             org.opencontainers.image.licenses=MIT
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Sync README to Docker Hub
+        if: inputs.push_dockerhub
+        uses: peter-evans/dockerhub-description@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ${{ env.DOCKERHUB_NAMESPACE }}/${{ env.IMAGE_NAME }}
+          readme-filepath: ./README.md
+          # Rewrite relative links (./DEPLOYMENT.md, #security) to absolute GitHub URLs.
+          enable-url-completion: true
+          short-description: Ephemeral self-hosted GitHub Actions runner (Ubuntu 24.04, amd64/arm64)
 
       - name: Summary
         run: |
