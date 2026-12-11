@@ -1,6 +1,12 @@
 name: Release
 
+# Two ways to release, both from main only:
+#   - push a tag:  git tag v1.2.0 <commit on main> && git push origin v1.2.0
+#     (all registries, both platforms, :latest unless it is a pre-release)
+#   - run the workflow by hand on main with a version (and options, or dry run).
 on:
+  push:
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       version:
@@ -48,38 +54,69 @@ jobs:
   release:
     runs-on: ubuntu-latest
     permissions:
-      contents: write   # create the git tag and GitHub Release
-      packages: write   # push to ghcr.io
-      id-token: write   # keyless cosign signing (Sigstore OIDC)
+      contents: write        # create the git tag and GitHub Release
+      packages: write        # push to ghcr.io
+      id-token: write        # keyless cosign signing (Sigstore OIDC)
+      pull-requests: write   # open the back-merge PR into develop
+      actions: write         # start CI on the back-merge PR
     env:
       # Inputs are passed through the environment, never interpolated into scripts.
-      VERSION: ${{ inputs.version }}
-      PUSH_DOCKERHUB: ${{ inputs.push_dockerhub }}
-      PUSH_GHCR: ${{ inputs.push_ghcr }}
-      MARK_LATEST: ${{ inputs.mark_latest }}
-      PLATFORMS: ${{ inputs.platforms }}
-      DRY_RUN: ${{ inputs.dry_run }}
+      IN_VERSION: ${{ inputs.version }}
+      IN_PUSH_DOCKERHUB: ${{ inputs.push_dockerhub }}
+      IN_PUSH_GHCR: ${{ inputs.push_ghcr }}
+      IN_MARK_LATEST: ${{ inputs.mark_latest }}
+      IN_PLATFORMS: ${{ inputs.platforms }}
+      IN_DRY_RUN: ${{ inputs.dry_run }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Validate inputs
+      - name: Settings
+        id: settings
+        # A tag push has no inputs: the version comes from the tag and the
+        # options take their defaults. Later steps use these values only.
         run: |
-          if [[ "${DRY_RUN}" != "true" && "${GITHUB_REF}" != "refs/heads/main" ]]; then
-            echo "::error::Releases are cut from main only (this run is on ${GITHUB_REF_NAME}). Merge develop into main first, or use dry_run."
-            exit 1
+          # shellcheck disable=SC2034  # read below through ${!name}
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            PUSH_DOCKERHUB=true PUSH_GHCR=true MARK_LATEST=true DRY_RUN=false
+            PLATFORMS=linux/amd64,linux/arm64
+          else
+            VERSION="${IN_VERSION}" PUSH_DOCKERHUB="${IN_PUSH_DOCKERHUB}" PUSH_GHCR="${IN_PUSH_GHCR}"
+            MARK_LATEST="${IN_MARK_LATEST}" PLATFORMS="${IN_PLATFORMS}" DRY_RUN="${IN_DRY_RUN}"
           fi
+          # Validate free-text values before writing them to GITHUB_ENV, which
+          # a value with a newline could otherwise inject variables into.
           if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
-            echo "::error::Version '${VERSION}' is not valid semver"
+            echo "::error::Version '${VERSION}' is not valid semver (tags: v1.2.3 or v1.2.3-rc1)"
             exit 1
           fi
           if [[ ! "${PLATFORMS}" =~ ^linux/(amd64|arm64)(,linux/(amd64|arm64))*$ ]]; then
             echo "::error::Platforms must be a comma-separated list of linux/amd64 and linux/arm64"
             exit 1
           fi
+          for name in VERSION PUSH_DOCKERHUB PUSH_GHCR MARK_LATEST PLATFORMS DRY_RUN; do
+            echo "${name}=${!name}" >> "$GITHUB_ENV"
+            echo "${name,,}=${!name}" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Validate inputs
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            # The tag must point to main or to a commit already on main.
+            status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/main...${GITHUB_SHA}" --jq .status)"
+            if [[ "${status}" != "identical" && "${status}" != "behind" ]]; then
+              echo "::error::Tag ${GITHUB_REF_NAME} points to ${GITHUB_SHA}, which is not on main. Releases are cut from main only: delete the tag and tag a commit on main."
+              exit 1
+            fi
+          elif [[ "${DRY_RUN}" != "true" && "${GITHUB_REF}" != "refs/heads/main" ]]; then
+            echo "::error::Releases are cut from main only (this run is on ${GITHUB_REF_NAME}). Merge develop into main first, or use dry_run."
+            exit 1
+          fi
           if [[ "${PUSH_DOCKERHUB}" != "true" && "${PUSH_GHCR}" != "true" ]]; then
             echo "::error::At least one registry must be selected"
             exit 1
           fi
-          if [[ "${DRY_RUN}" != "true" ]] && gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/v${VERSION}" >/dev/null 2>&1; then
+          if [[ "${GITHUB_EVENT_NAME}" != "push" && "${DRY_RUN}" != "true" ]] \
+              && gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/v${VERSION}" >/dev/null 2>&1; then
             echo "::error::Tag v${VERSION} already exists. Pick a new version."
             exit 1
           fi
@@ -148,14 +185,14 @@ jobs:
 
       # ---- Build, push, sign ---------------------------------------------------
       - name: Login to Docker Hub
-        if: inputs.push_dockerhub && !inputs.dry_run
+        if: steps.settings.outputs.push_dockerhub == 'true' && steps.settings.outputs.dry_run != 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Login to GitHub Container Registry
-        if: inputs.push_ghcr && !inputs.dry_run
+        if: steps.settings.outputs.push_ghcr == 'true' && steps.settings.outputs.dry_run != 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -167,15 +204,15 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          platforms: ${{ inputs.platforms }}
-          push: ${{ !inputs.dry_run }}
+          platforms: ${{ steps.settings.outputs.platforms }}
+          push: ${{ steps.settings.outputs.dry_run != 'true' }}
           tags: ${{ steps.tags.outputs.tags }}
           # SLSA provenance and an SBOM, attached to the image as attestations.
           provenance: mode=max
           sbom: true
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=${{ inputs.version }}
+            org.opencontainers.image.version=${{ steps.settings.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.title=${{ env.IMAGE_NAME }}
             org.opencontainers.image.description=Self-hosted GitHub Actions runner (Ubuntu 24.04)
@@ -184,11 +221,11 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Install cosign
-        if: ${{ !inputs.dry_run }}
+        if: steps.settings.outputs.dry_run != 'true'
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign images (keyless)
-        if: ${{ !inputs.dry_run }}
+        if: steps.settings.outputs.dry_run != 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           IMAGES: ${{ steps.tags.outputs.images }}
@@ -199,7 +236,7 @@ jobs:
           done <<<"${IMAGES}"
 
       - name: Sync README to Docker Hub
-        if: inputs.push_dockerhub && !inputs.dry_run
+        if: steps.settings.outputs.push_dockerhub == 'true' && steps.settings.outputs.dry_run != 'true'
         uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5.0.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -212,7 +249,7 @@ jobs:
 
       # ---- GitHub Release ------------------------------------------------------
       - name: Create GitHub Release
-        if: ${{ !inputs.dry_run }}
+        if: steps.settings.outputs.dry_run != 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           TAGS: ${{ steps.tags.outputs.tags }}
@@ -231,11 +268,16 @@ jobs:
             echo "### Verify the signature"
             echo '```bash'
             echo "cosign verify ${GHCR_NAMESPACE}/${IMAGE_NAME}:${VERSION} \\"
-            echo "  --certificate-identity https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/main \\"
+            echo "  --certificate-identity https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF} \\"
             echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
             echo '```'
           } > release-notes.md
-          args=(--target "${GITHUB_SHA}" --title "v${VERSION}" --notes-file release-notes.md --generate-notes)
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            args=(--verify-tag)   # the pushed tag
+          else
+            args=(--target "${GITHUB_SHA}")   # creates the tag
+          fi
+          args+=(--title "v${VERSION}" --notes-file release-notes.md --generate-notes)
           [[ "${VERSION}" == *-* ]] && args+=(--prerelease)
           if [[ "${MARK_LATEST}" == "true" && "${VERSION}" != *-* ]]; then
             args+=(--latest)
@@ -243,6 +285,29 @@ jobs:
             args+=(--latest=false)
           fi
           gh release create "v${VERSION}" "${args[@]}"
+
+      # ---- Back-merge ------------------------------------------------------------
+      - name: Open back-merge PR (main → develop)
+        # Keeps release-time changes and hotfixes from being lost on develop.
+        if: steps.settings.outputs.dry_run != 'true'
+        run: |
+          ahead="$(gh api "repos/${GITHUB_REPOSITORY}/compare/develop...main" --jq .ahead_by)"
+          if (( ahead == 0 )); then
+            echo "develop already contains main; no back-merge needed."
+            exit 0
+          fi
+          if [[ -n "$(gh pr list --base develop --head main --state open --json number --jq '.[].number')" ]]; then
+            echo "A back-merge PR is already open."
+            exit 0
+          fi
+          gh pr create --base develop --head main \
+            --title "Back-merge main into develop after v${VERSION}" \
+            --body "Brings the release commits of v${VERSION} (and any hotfixes) back into \`develop\`. Merge with a **merge commit**, not squash, so the two branches share history.
+
+          _Opened by the Release workflow._"
+          # PRs opened with GITHUB_TOKEN do not trigger pull_request workflows;
+          # start CI on main so its checks attach to the PR head.
+          gh workflow run ci.yml --ref main
 
       - name: Summary
         env:

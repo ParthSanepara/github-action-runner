@@ -43,7 +43,7 @@ docker build --build-arg RUNNER_VERSION=2.334.0 -t github-action-runner .
 
 ## Branches
 
-Gitflow-style: feature branches → PR into `develop` → when stable, PR `develop` into `main` → run the Release workflow on `main` (it refuses other branches). Never commit to `main` directly.
+Gitflow-style: feature branches → PR into `develop` → when stable, PR `develop` into `main` → release by pushing a `vX.Y.Z` tag on `main` (or dispatching the Release workflow on `main`; it refuses tags not on `main` and other branches) → the workflow opens a `main` → `develop` back-merge PR (merge commit, not squash). Hotfixes: `hotfix/*` from `main`, PR into `main`, release, back-merge. `edge.yml` publishes `ghcr.io/…:edge` and `:sha-<short>` after CI passes on a push to `develop`; never `:latest`. Never commit to `main` directly.
 
 ## Gotchas
 
