@@ -10,11 +10,11 @@ A Docker image that runs as a **self-hosted GitHub Actions runner** on Linux. No
 
 Three files form a startup contract — most changes touch more than one:
 
-- `Dockerfile` — Ubuntu 24.04 + base tooling (git, curl, jq, sudo) + the `actions/runner` tarball pinned via `RUNNER_VERSION` (build arg). Runs as non-root `runner` user. `installdependencies.sh` from the runner tarball provides `libicu74` and friends; if you bump the base image, recheck that ICU package name. No Docker CLI inside — workflows that need it should reinstate the docker-ce-cli apt block and the socket mount in `docker-compose.yml` (they're a pair).
-- `entrypoint.sh` — at container start: validates env, exchanges `GITHUB_PAT` for a short-lived **registration token** via the GitHub API (repo vs org endpoint chosen by which env var is set), runs `config.sh --ephemeral --replace --unattended`, then `run.sh`. A SIGTERM/SIGINT trap calls `config.sh remove` to deregister on graceful shutdown. `--ephemeral` makes `run.sh` exit after one job; `restart: always` in compose causes re-registration.
-- `docker-compose.yml` — runtime wiring. Reads `.env` and uses `restart: always` to make the ephemeral loop work.
+- `Dockerfile` — Ubuntu 24.04 + base tooling (git, curl, jq, sudo, tini) + the `actions/runner` tarball pinned via `RUNNER_VERSION` (build arg). `libicu74` is installed explicitly (installdependencies.sh adds the rest); if you bump the base image, recheck that ICU package name. `tini -s` is PID 1 and runs the root-owned `/usr/local/bin/entrypoint.sh`. No Docker CLI inside — workflows that need it should reinstate the docker-ce-cli apt block and the socket mount in `docker-compose.yml` (they're a pair).
+- `entrypoint.sh` — runs as **root**: validates env, sets up sudo per `RUNNER_SUDO`, exchanges the PAT (`GITHUB_PAT` or `GITHUB_PAT_FILE`) for a **registration token** (retries 5xx/429/network errors; on 4xx it waits 60s before exiting to slow the restart loop), then runs `config.sh --ephemeral --replace --unattended` and `run.sh` as `runner` via `as_runner` (setpriv + secrets stripped from env). On SIGTERM/SIGINT: if a job runs (`Runner.Worker`) it lets it finish, otherwise sends INT to run.sh's process group; then mints a **remove token** and calls `config.sh remove`. `--ephemeral` makes `run.sh` exit after one job; `restart: always` in compose causes re-registration.
+- `docker-compose.yml` — runtime wiring. Interpolates variables from `.env` (every variable must be listed under `environment:`), uses `restart: always` to make the ephemeral loop work and `stop_grace_period` to let a running job finish.
 
-The PAT is **only** used at startup to mint the registration token; it is not persisted on the runner host or in the registered runner's config.
+The PAT is used to mint the registration and removal tokens. It is never written to disk by the image, and never reaches the `runner` user's environment or a process command line. With `RUNNER_SUDO=1` (default) jobs can still become root and read it from `/proc/1/environ`; only `RUNNER_SUDO=0` keeps it out of reach of jobs.
 
 ## Common commands
 
@@ -32,17 +32,25 @@ docker compose up -d --scale runner=4
 # Rebuild after Dockerfile/entrypoint changes
 docker compose build --no-cache && docker compose up -d
 
-# Lint the entrypoint
-shellcheck entrypoint.sh
+# Lint + smoke tests (what CI runs; no GitHub credentials needed)
+shellcheck entrypoint.sh tests/smoke.sh tests/stub/*.sh
+docker build -t github-action-runner:ci . && tests/smoke.sh github-action-runner:ci
 
 # Quick build sanity check without compose
 docker build --build-arg RUNNER_VERSION=2.334.0 -t github-action-runner .
 ```
+
+## Branches
+
+Gitflow-style: feature branches → PR into `develop` → when stable, PR `develop` into `main` → run the Release workflow on `main` (it refuses other branches). Never commit to `main` directly.
 
 ## Gotchas
 
 - **Repo XOR org**: setting both `GITHUB_REPOSITORY` and `GITHUB_ORG` is a fatal error in `entrypoint.sh` — they hit different API endpoints. Don't "helpfully" support both at once.
 - **Ephemeral + restart**: `--ephemeral` is what makes the runner safe (clean workspace per job). Removing `restart: always` from compose without removing `--ephemeral` will leave you with a one-shot container that disappears after the first job.
 - **Runner version**: pinned by `RUNNER_VERSION` build arg. GitHub auto-updates self-hosted runners at runtime; the pinned version is just the starting point. When bumping, also check the `actions/runner` release notes for new system deps.
-- **Architecture**: `TARGETARCH` build arg is the actions/runner naming (`x64`, `arm64`), not Docker's (`amd64`, `arm64`). Don't blindly substitute `$TARGETPLATFORM`.
-- **Non-root user**: the runner runs as `runner` (uid 1000). `RUNNER_ALLOW_RUNASROOT=0` is set deliberately — `config.sh` refuses to run as root without it.
+- **Architecture**: `TARGETARCH` is Docker's naming (`amd64`, `arm64`), set by buildx. The Dockerfile maps it to the actions/runner naming (`x64`, `arm64`) and the matching `RUNNER_SHA256_*`. Adding an arch means adding a case and a checksum.
+- **Root entrypoint, non-root runner**: the entrypoint must stay root (it protects the PAT and manages sudo); everything the runner runs goes through `as_runner`. The runner runs as `runner` (uid 1001 — Ubuntu 24.04 already has `ubuntu` at 1000). `RUNNER_ALLOW_RUNASROOT=0` is set deliberately — `config.sh` refuses to run as root without it.
+- **Secrets**: never put a token on a command line (`/proc/<pid>/cmdline` is world-readable) or in an exported variable; `curl` gets the `Authorization` header on stdin. New secret env vars must be added to the `env -u` list in `as_runner`.
+- **Smoke tests**: `tests/smoke.sh` checks exact log messages from `entrypoint.sh`; change both together. Lifecycle tests use `tests/stub/` stand-ins for `config.sh` / `run.sh`.
+- **Build context**: `.dockerignore` keeps `.env` and `*.txt` (secret files) out of the build context. Don't `COPY . .`.

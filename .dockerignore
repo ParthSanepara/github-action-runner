@@ -1,0 +1,10 @@
+# Keep secrets and repo metadata out of the build context.
+.env
+.env.*
+!.env.example
+*.txt
+.git
+.github
+*.md
+LICENSE
+tests

@@ -3,9 +3,12 @@ services:
     build: .
     image: github-action-runner:latest
     restart: always   # ephemeral runner exits after each job; restart re-registers
+    # On `docker compose stop/down`, a job in progress gets this long to finish.
+    stop_grace_period: 2m
     environment:
-      # Set ONE of GITHUB_PAT (recommended, auto-renews) or RUNNER_TOKEN (one-shot).
+      # Set ONE of GITHUB_PAT (recommended, auto-renews), GITHUB_PAT_FILE or RUNNER_TOKEN (one-shot).
       GITHUB_PAT: ${GITHUB_PAT:-}
+      GITHUB_PAT_FILE: ${GITHUB_PAT_FILE:-}
       RUNNER_TOKEN: ${RUNNER_TOKEN:-}
       # Set ONE of:
       GITHUB_REPOSITORY: ${GITHUB_REPOSITORY:-}
@@ -13,3 +16,13 @@ services:
       RUNNER_NAME: ${RUNNER_NAME:-}
       RUNNER_LABELS: ${RUNNER_LABELS:-self-hosted,linux}
       RUNNER_GROUP: ${RUNNER_GROUP:-}
+      RUNNER_WORKDIR: ${RUNNER_WORKDIR:-_work}
+      # 1 = jobs get passwordless sudo (and can read the PAT); 0 = no sudo.
+      RUNNER_SUDO: ${RUNNER_SUDO:-1}
+    # To pass the PAT as a Docker secret instead of an environment variable,
+    # set GITHUB_PAT_FILE=/run/secrets/gh_pat in .env and uncomment:
+    # secrets: [gh_pat]
+
+# secrets:
+#   gh_pat:
+#     file: ./gh_pat.txt   # sudo chown root:root gh_pat.txt && sudo chmod 600 gh_pat.txt

@@ -1,67 +1,202 @@
 #!/usr/bin/env bash
-set -euo pipefail
-
-# Exactly one auth method:
-#   GITHUB_PAT            Personal access token — entrypoint mints a fresh
-#                         registration token each start. Recommended for
-#                         ephemeral runners. Scopes: repo→`repo`, org→`admin:org`.
-#   RUNNER_TOKEN          Short-lived registration token from
-#                         Settings → Actions → Runners → New runner (~1h, one-shot).
-# Exactly one of:
-#   GITHUB_REPOSITORY     "owner/repo" — registers as a repository runner.
-#   GITHUB_ORG            "my-org"    — registers as an organization runner.
+# Container entrypoint. Runs as root under tini (PID 1), mints a registration
+# token, then starts the runner as the unprivileged `runner` user with the
+# secrets stripped from its environment.
+#
+# Auth, exactly one of:
+#   GITHUB_PAT            Personal access token. A fresh registration token is
+#                         minted on every start. Scopes: repo→`repo`, org→`admin:org`.
+#   GITHUB_PAT_FILE       Path to a file holding the PAT (Docker secrets).
+#   RUNNER_TOKEN          One-shot registration token from
+#                         Settings → Actions → Runners → New runner (~1h).
+# Scope, exactly one of:
+#   GITHUB_REPOSITORY     "owner/repo" — repository runner.
+#   GITHUB_ORG            "my-org"     — organization runner.
 # Optional:
 #   RUNNER_NAME           Defaults to the container hostname.
-#   RUNNER_LABELS         Comma-separated extra labels (e.g. "self-hosted,linux,gpu").
-#   RUNNER_GROUP          Org runner group (org scope only).
-#   RUNNER_WORKDIR        Defaults to _work.
+#   RUNNER_LABELS         Comma-separated labels (e.g. "self-hosted,linux,gpu").
+#   RUNNER_GROUP          Runner group (org scope only; ignored for repo scope).
+#   RUNNER_WORKDIR        Job work directory. Default: _work.
+#   RUNNER_SUDO           1 (default) = passwordless sudo for jobs.
+#                         0 = no sudo; jobs can then not read the PAT.
+set -euo pipefail
 
-if [[ -n "${GITHUB_PAT:-}" && -n "${RUNNER_TOKEN:-}" ]]; then
-    echo "Set GITHUB_PAT OR RUNNER_TOKEN, not both." >&2
-    exit 1
+readonly RUNNER_USER=runner
+readonly RUNNER_HOME=/home/runner
+readonly API_BASE=https://api.github.com
+readonly AUTH_FAILURE_DELAY=60   # seconds to wait before exiting on a permanent auth error
+
+log() { echo "[entrypoint] $*"; }
+warn() { echo "[entrypoint] WARNING: $*" >&2; }
+die() { echo "[entrypoint] ERROR: $*" >&2; exit 1; }
+
+cd "${RUNNER_HOME}"
+
+is_root=0
+[[ "$(id -u)" == "0" ]] && is_root=1
+
+# Run a command as the runner user, without the auth secrets in its environment.
+as_runner() {
+    if (( is_root )); then
+        env -u GITHUB_PAT -u GITHUB_PAT_FILE -u RUNNER_TOKEN \
+            HOME="${RUNNER_HOME}" USER="${RUNNER_USER}" LOGNAME="${RUNNER_USER}" \
+            setpriv --reuid="${RUNNER_USER}" --regid="${RUNNER_USER}" --init-groups -- "$@"
+    else
+        env -u GITHUB_PAT -u GITHUB_PAT_FILE -u RUNNER_TOKEN "$@"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Validate configuration
+# ---------------------------------------------------------------------------
+
+pat=""
+if [[ -n "${GITHUB_PAT_FILE:-}" ]]; then
+    [[ -n "${GITHUB_PAT:-}" ]] && die "Set GITHUB_PAT or GITHUB_PAT_FILE, not both."
+    [[ -r "${GITHUB_PAT_FILE}" ]] || die "GITHUB_PAT_FILE (${GITHUB_PAT_FILE}) does not exist or is not readable."
+    pat="$(tr -d '[:space:]' < "${GITHUB_PAT_FILE}")"
+    [[ -n "${pat}" ]] || die "GITHUB_PAT_FILE (${GITHUB_PAT_FILE}) is empty."
+    if (( is_root )) && as_runner test -r "${GITHUB_PAT_FILE}"; then
+        warn "GITHUB_PAT_FILE is readable by the '${RUNNER_USER}' user, so jobs can read it. Make it readable by root only (chmod 600) on the host."
+    fi
+else
+    pat="${GITHUB_PAT:-}"
 fi
-if [[ -z "${GITHUB_PAT:-}" && -z "${RUNNER_TOKEN:-}" ]]; then
-    echo "Set either GITHUB_PAT (recommended) or RUNNER_TOKEN." >&2
-    exit 1
+
+if [[ -n "${pat}" && -n "${RUNNER_TOKEN:-}" ]]; then
+    die "Set GITHUB_PAT (or GITHUB_PAT_FILE) OR RUNNER_TOKEN, not both."
+fi
+if [[ -z "${pat}" && -z "${RUNNER_TOKEN:-}" ]]; then
+    die "Set either GITHUB_PAT (recommended), GITHUB_PAT_FILE or RUNNER_TOKEN."
 fi
 
 if [[ -n "${GITHUB_REPOSITORY:-}" && -n "${GITHUB_ORG:-}" ]]; then
-    echo "Set GITHUB_REPOSITORY OR GITHUB_ORG, not both." >&2
-    exit 1
+    die "Set GITHUB_REPOSITORY OR GITHUB_ORG, not both."
 fi
 
+runner_group="${RUNNER_GROUP:-}"
 if [[ -n "${GITHUB_REPOSITORY:-}" ]]; then
-    api_url="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners/registration-token"
+    [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
+        || die "GITHUB_REPOSITORY must be 'owner/repo' (got '${GITHUB_REPOSITORY}')."
+    api_url="${API_BASE}/repos/${GITHUB_REPOSITORY}/actions/runners"
     config_url="https://github.com/${GITHUB_REPOSITORY}"
+    if [[ -n "${runner_group}" ]]; then
+        warn "RUNNER_GROUP is only used for organization runners; ignoring it for a repository runner."
+        runner_group=""
+    fi
 elif [[ -n "${GITHUB_ORG:-}" ]]; then
-    api_url="https://api.github.com/orgs/${GITHUB_ORG}/actions/runners/registration-token"
+    [[ "${GITHUB_ORG}" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] \
+        || die "GITHUB_ORG must be an organization name like 'my-org' (got '${GITHUB_ORG}')."
+    api_url="${API_BASE}/orgs/${GITHUB_ORG}/actions/runners"
     config_url="https://github.com/${GITHUB_ORG}"
 else
-    echo "Set either GITHUB_REPOSITORY or GITHUB_ORG." >&2
-    exit 1
+    die "Set either GITHUB_REPOSITORY or GITHUB_ORG."
 fi
+
+runner_sudo="${RUNNER_SUDO:-1}"
+[[ "${runner_sudo}" == "0" || "${runner_sudo}" == "1" ]] || die "RUNNER_SUDO must be 0 or 1 (got '${runner_sudo}')."
 
 runner_name="${RUNNER_NAME:-$(hostname)}"
 runner_labels="${RUNNER_LABELS:-}"
-runner_group="${RUNNER_GROUP:-}"
 runner_workdir="${RUNNER_WORKDIR:-_work}"
 
-if [[ -n "${GITHUB_PAT:-}" ]]; then
-    echo "Minting registration token from ${api_url}"
-    reg_token="$(curl -fsSL -X POST \
-        -H "Authorization: Bearer ${GITHUB_PAT}" \
-        -H "Accept: application/vnd.github+json" \
-        -H "X-GitHub-Api-Version: 2022-11-28" \
-        "${api_url}" | jq -r .token)"
+# ---------------------------------------------------------------------------
+# Root-only setup: sudo policy and work directory
+# ---------------------------------------------------------------------------
 
-    if [[ -z "${reg_token}" || "${reg_token}" == "null" ]]; then
-        echo "Failed to obtain registration token." >&2
-        exit 1
+if (( is_root )); then
+    if [[ "${runner_sudo}" == "1" ]]; then
+        echo "${RUNNER_USER} ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/runner
+        chmod 0440 /etc/sudoers.d/runner
+        [[ -n "${pat}" ]] && warn "RUNNER_SUDO=1: jobs can use sudo and can therefore read the PAT. Set RUNNER_SUDO=0 to prevent this."
+    else
+        rm -f /etc/sudoers.d/runner
+        log "RUNNER_SUDO=0: jobs run without sudo."
+    fi
+    if [[ "${runner_workdir}" == /* ]]; then
+        mkdir -p "${runner_workdir}"
+        chown "${RUNNER_USER}:${RUNNER_USER}" "${runner_workdir}"
     fi
 else
-    echo "Using supplied RUNNER_TOKEN (one-shot; container restart will fail once it expires)."
+    warn "Entrypoint is not running as root (--user was set?): RUNNER_SUDO is ignored and jobs can read the PAT from the environment of PID 1."
+fi
+
+# ---------------------------------------------------------------------------
+# GitHub API: mint registration / removal tokens
+# ---------------------------------------------------------------------------
+
+# mint_token <registration-token|remove-token>
+# Prints the token. Returns 1 after retries are exhausted, 2 on a permanent error.
+mint_token() {
+    local kind="$1" attempt=1 max_attempts=5 delay=2 resp status body message
+    while :; do
+        # The Authorization header is passed on stdin so the PAT never appears
+        # in a process command line (/proc/<pid>/cmdline is world-readable).
+        resp="$(printf 'Authorization: Bearer %s\n' "${pat}" | curl -sS -X POST \
+            -H @- \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            --connect-timeout 10 --max-time 30 \
+            -w '\n%{http_code}' \
+            "${api_url}/${kind}" 2>&1)" || resp=$'\n000'
+        status="${resp##*$'\n'}"
+        body="${resp%$'\n'*}"
+
+        if [[ "${status}" == "201" ]]; then
+            jq -er '.token // empty' <<<"${body}" && return 0
+            warn "GitHub returned 201 without a token."
+            return 1
+        fi
+
+        message="$(jq -r '.message // empty' <<<"${body}" 2>/dev/null || true)"
+        case "${status}" in
+            000|429|5??)
+                if (( attempt >= max_attempts )); then
+                    warn "Could not get a ${kind} after ${max_attempts} attempts (last: HTTP ${status}${message:+ $message})."
+                    return 1
+                fi
+                warn "Getting ${kind} failed (HTTP ${status}${message:+ $message}); retrying in ${delay}s (${attempt}/${max_attempts})."
+                sleep "${delay}"
+                attempt=$(( attempt + 1 ))
+                delay=$(( delay * 2 ))
+                ;;
+            *)
+                warn "GitHub refused the ${kind} request: HTTP ${status}${message:+ - $message}"
+                case "${status}" in
+                    401) warn "Hint: the PAT is invalid, expired or revoked." ;;
+                    403) warn "Hint: the PAT lacks the needed scope (repo runner: 'repo', org runner: 'admin:org'; fine-grained: Administration read & write), or it is not SSO-authorized for the organization." ;;
+                    404) warn "Hint: check that '${GITHUB_REPOSITORY:-${GITHUB_ORG:-}}' exists and that the PAT can administer it." ;;
+                esac
+                return 2
+                ;;
+        esac
+    done
+}
+
+if [[ -n "${pat}" ]]; then
+    log "Requesting a registration token from ${api_url}/registration-token"
+    rc=0
+    reg_token="$(mint_token registration-token)" || rc=$?
+    if (( rc != 0 )); then
+        if (( rc == 2 )); then
+            # A permanent error will not fix itself; slow down the restart: always loop.
+            warn "Waiting ${AUTH_FAILURE_DELAY}s before exiting to avoid a restart loop."
+            sleep "${AUTH_FAILURE_DELAY}"
+        fi
+        die "Failed to obtain a registration token."
+    fi
+else
+    log "Using the supplied RUNNER_TOKEN (one-shot; registration fails once it expires after ~1h)."
     reg_token="${RUNNER_TOKEN}"
 fi
+
+# ---------------------------------------------------------------------------
+# Configure and run
+# ---------------------------------------------------------------------------
+
+# `docker restart` keeps the container filesystem. A leftover configuration
+# from the previous run makes config.sh refuse to configure again.
+rm -f .runner .credentials .credentials_rsaparams
 
 config_args=(
     --url "${config_url}"
@@ -75,13 +210,68 @@ config_args=(
 [[ -n "${runner_labels}" ]] && config_args+=(--labels "${runner_labels}")
 [[ -n "${runner_group}" ]]  && config_args+=(--runnergroup "${runner_group}")
 
-# Deregister on exit. With --ephemeral the runner self-removes after one job,
-# but this also handles SIGTERM/SIGINT during idle waits.
-cleanup() {
-    echo "Removing runner registration..."
-    ./config.sh remove --token "${reg_token}" || true
-}
-trap 'cleanup; exit 130' SIGINT SIGTERM
+as_runner ./config.sh "${config_args[@]}"
 
-./config.sh "${config_args[@]}"
-./run.sh & wait $!
+# With a PAT, a fresh removal token is minted at shutdown; drop the
+# registration token now. With RUNNER_TOKEN, it is the only token we have.
+[[ -n "${pat}" ]] && unset reg_token
+
+deregister() {
+    [[ -f .runner ]] || return 0
+    local token rc=0
+    if [[ -n "${pat}" ]]; then
+        token="$(mint_token remove-token)" || rc=$?
+        if (( rc != 0 )); then
+            warn "Could not get a removal token; the runner stays listed as offline until GitHub removes it (1 day for ephemeral runners)."
+            return 0
+        fi
+    else
+        token="${reg_token}"
+    fi
+    log "Removing runner registration..."
+    as_runner ./config.sh remove --token "${token}" \
+        || warn "Removing the registration failed; the runner stays listed as offline until GitHub removes it (1 day for ephemeral runners)."
+}
+
+runner_pid=""
+signal_received=""
+# shellcheck disable=SC2317,SC2329  # invoked via trap
+on_signal() {
+    local sig="$1"
+    [[ -n "${signal_received}" ]] && return 0
+    signal_received="${sig}"
+    if pgrep -x Runner.Worker >/dev/null 2>&1; then
+        log "Received SIG${sig} during a job: letting the job finish. The ephemeral runner exits after it (until docker's stop timeout)."
+    else
+        log "Received SIG${sig} while idle: stopping the runner."
+        if [[ -n "${runner_pid}" ]]; then
+            kill -INT -- "-${runner_pid}" 2>/dev/null || true
+        fi
+    fi
+}
+trap 'on_signal TERM' TERM
+trap 'on_signal INT' INT
+
+# Job control puts run.sh in its own process group, so it can be signalled as a whole.
+set -m
+as_runner ./run.sh &
+runner_pid=$!
+set +m
+
+set +e
+while :; do
+    wait "${runner_pid}"
+    rc=$?
+    # wait returns early when a trapped signal arrives; keep waiting for run.sh.
+    kill -0 "${runner_pid}" 2>/dev/null || break
+done
+set -e
+
+if [[ -n "${signal_received}" ]]; then
+    deregister
+    case "${signal_received}" in
+        TERM) exit 143 ;;
+        INT)  exit 130 ;;
+    esac
+fi
+exit "${rc}"
