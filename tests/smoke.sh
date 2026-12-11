@@ -85,6 +85,7 @@ check "no sudoers entry baked into the image" \
 check "apt lists cleaned" \
     run_in "${IMAGE}" sh -c '[ -z "$(ls -A /var/lib/apt/lists | grep -v -e ^partial$ -e ^lock$)" ]'
 expected_version="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${IMAGE}" | sed -n 's/^RUNNER_VERSION=//p')"
+# Fails with "Exec format error" if the runner was built for another arch (#20).
 version_out="$(run_in -u runner -w /home/runner "${IMAGE}" ./config.sh --version 2>&1)"
 if [[ "$(tail -n1 <<<"${version_out}" | tr -d '[:space:]')" == "${expected_version}" ]]; then
     pass "config.sh --version matches RUNNER_VERSION (${expected_version})"

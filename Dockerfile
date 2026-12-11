@@ -6,7 +6,9 @@ ARG RUNNER_VERSION=2.334.0
 # RUNNER_VERSION — published on https://github.com/actions/runner/releases
 ARG RUNNER_SHA256_AMD64=048024cd2c848eb6f14d5646d56c13a4def2ae7ee3ad12122bee960c56f3d271
 ARG RUNNER_SHA256_ARM64=f44255bd3e80160eb25f71bc83d06ea025f6908748807a584687b3184759f7e4
-ARG TARGETARCH=amd64
+# No default on purpose: a default value overrides the one BuildKit sets per
+# platform, and arm64 images would get the x64 runner (#20).
+ARG TARGETARCH
 
 ENV DEBIAN_FRONTEND=noninteractive \
     RUNNER_ALLOW_RUNASROOT=0 \
