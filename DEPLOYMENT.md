@@ -85,7 +85,7 @@ Each container registers with its own name (container hostname).
 
 ## Updating the runner version
 
-Edit `Dockerfile`:
+The *Runner bump* workflow does this automatically: it opens a PR against `develop` when actions/runner publishes a new release. To do it by hand, edit `Dockerfile`:
 
 ```dockerfile
 ARG RUNNER_VERSION=2.334.0
