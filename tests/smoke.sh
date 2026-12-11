@@ -86,6 +86,9 @@ expect_error "no scope" "Set either GITHUB_REPOSITORY or GITHUB_ORG" -e RUNNER_T
 expect_error "repo and org" "Set GITHUB_REPOSITORY OR GITHUB_ORG, not both" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e GITHUB_ORG=c
 expect_error "repo given as URL" "must be 'owner/repo'" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=https://github.com/a/b
 expect_error "invalid org" "must be an organization name" -e RUNNER_TOKEN=y -e GITHUB_ORG=-bad
+expect_error "GITHUB_URL with a path" "GITHUB_URL must be the server's base URL" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e GITHUB_URL=https://ghes.example.com/a/b
+expect_error "GITHUB_URL without scheme" "GITHUB_URL must be the server's base URL" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e GITHUB_URL=ghes.example.com
+expect_error "invalid GITHUB_API_URL" "GITHUB_API_URL must be a URL" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e GITHUB_API_URL=ftp://x
 expect_error "invalid RUNNER_SUDO" "RUNNER_SUDO must be 0 or 1" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e RUNNER_SUDO=yes
 expect_error "invalid RUNNER_EPHEMERAL" "RUNNER_EPHEMERAL must be 0 or 1" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e RUNNER_EPHEMERAL=no
 expect_error "invalid DOCKER_MODE" "DOCKER_MODE must be 'none', 'socket' or 'dind'" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=podman
@@ -171,6 +174,27 @@ for sudo in 1 0; do
 done
 
 # ---------------------------------------------------------------------------
+echo "== GitHub Enterprise Server / GHE.com API addresses (fake PAT)"
+# expect_api <name> <expected token URL> [docker run args...]: the token is
+# requested from the right API; the request itself is not awaited.
+expect_api() {
+    local name="$1" url="$2" c="${PREFIX}-api"
+    shift 2
+    docker run -d --name "${c}" -e GITHUB_PAT="${FAKE_PAT}" "$@" "${IMAGE}" >/dev/null
+    check "${name}" wait_for_log "${c}" "Requesting a registration token from ${url}" 20
+    docker rm -f "${c}" >/dev/null
+}
+expect_api "GHES: API is <GITHUB_URL>/api/v3" \
+    "https://ghes.invalid/api/v3/repos/a/b/actions/runners/registration-token" \
+    -e GITHUB_URL=https://ghes.invalid -e GITHUB_REPOSITORY=a/b
+expect_api "GHE.com: API is api.<name>.ghe.com" \
+    "https://api.octo-corp.ghe.com/orgs/octo/actions/runners/registration-token" \
+    -e GITHUB_URL=https://octo-corp.ghe.com/ -e GITHUB_ORG=octo
+expect_api "GITHUB_API_URL overrides the derived address" \
+    "https://api.ghes.invalid/v3/repos/a/b/actions/runners/registration-token" \
+    -e GITHUB_URL=https://ghes.invalid -e GITHUB_API_URL=https://api.ghes.invalid/v3/ -e GITHUB_REPOSITORY=a/b
+
+# ---------------------------------------------------------------------------
 echo "== GitHub App auth (throwaway key, unknown app ID: GitHub answers 404)"
 keydir="$(mktemp -d)"
 openssl genrsa -out "${keydir}/app.pem" 2048 2>/dev/null
@@ -245,6 +269,13 @@ docker start "${c}" >/dev/null
 sleep 3
 check "docker restart reconfigures despite leftover .runner" \
     test "$(docker logs "${c}" 2>&1 | grep -c 'args: --url')" = 2
+c="${PREFIX}-ghes"
+start_stub "${c}" -e GITHUB_URL=https://ghes.example.com
+wait_for_log "${c}" "stub run.sh" 20 >/dev/null
+check "GITHUB_URL: config.sh registers at <GITHUB_URL>/<owner>/<repo>" \
+    grep -q -- "args: --url https://ghes.example.com/a/b " <<<"$(docker logs "${c}" 2>&1)"
+docker rm -f "${c}" >/dev/null
+
 c="${PREFIX}-persist"
 start_stub "${c}" -e RUNNER_EPHEMERAL=0 -e RUNNER_DISABLE_UPDATE=1
 wait_for_log "${c}" "stub run.sh" 20 >/dev/null

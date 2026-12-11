@@ -146,6 +146,8 @@ All settings are environment variables.
 | `RUNNER_TOKEN` | one of | — | One-shot registration token from GitHub UI. |
 | `GITHUB_REPOSITORY` | one of | — | `owner/repo` for a repo-scoped runner. |
 | `GITHUB_ORG` | one of | — | Org slug for an org-scoped runner. |
+| `GITHUB_URL` | no | `https://github.com` | Server base URL for [GitHub Enterprise Server or GHE.com](#github-enterprise-server-and-ghecom). |
+| `GITHUB_API_URL` | no | worked out | API base. Default: `https://api.github.com`, `https://api.<name>.ghe.com` for GHE.com, `<GITHUB_URL>/api/v3` for GHES. |
 | `RUNNER_NAME` | no | container hostname | Display name in GitHub Runners UI. |
 | `RUNNER_LABELS` | no | `self-hosted,linux` | Comma-separated extras, e.g. `gpu,large`. |
 | `RUNNER_GROUP` | no | — | Org runner group (org scope only). |
@@ -186,6 +188,18 @@ secrets:
   gh_app_key:
     file: ./gh_app_key.pem   # sudo chown root:root gh_app_key.pem && sudo chmod 600 gh_app_key.pem
 ```
+
+### GitHub Enterprise Server and GHE.com
+
+Set `GITHUB_URL` to the server's base URL; everything else stays the same (PAT, GitHub App or `RUNNER_TOKEN`, repo or org scope):
+
+| Server | `GITHUB_URL` | API used |
+|--------|--------------|----------|
+| github.com | *(unset)* | `https://api.github.com` |
+| GHE.com (data residency) | `https://my-company.ghe.com` | `https://api.my-company.ghe.com` |
+| GitHub Enterprise Server | `https://ghes.example.com` | `https://ghes.example.com/api/v3` |
+
+Set `GITHUB_API_URL` only if the API is elsewhere. On GHES, the actions/runner version in the image (see the GitHub Release, or `RUNNER_VERSION` in the image) must be one your GHES version supports; check your GHES release notes and use an older image tag if needed.
 
 ## Security
 

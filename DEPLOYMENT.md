@@ -128,7 +128,8 @@ docker compose up -d --build
 | `refused the installation-token request: HTTP 422` | The installation lacks the runner permission (approve changed permissions on the installation), or does not include the repo |
 | `GitHub refused the registration-token request: HTTP 401` | PAT is invalid, expired or revoked |
 | `... HTTP 403` | PAT lacks scope (`repo` / `admin:org`), or is not SSO-authorized for the org |
-| `... HTTP 404` | `GITHUB_REPOSITORY` / `GITHUB_ORG` is wrong, or the PAT cannot administer it |
+| `... HTTP 404` | `GITHUB_REPOSITORY` / `GITHUB_ORG` is wrong, or the PAT cannot administer it (on GHES / GHE.com, also check `GITHUB_URL`) |
+| `GITHUB_URL must be the server's base URL` | Use only scheme and host, e.g. `https://ghes.example.com`, without `/owner/repo` |
 | Container restarts about once a minute | A permanent auth error: the entrypoint waits 60s before exiting so `restart: always` does not hammer the GitHub API. Check `docker compose logs runner` |
 | `DOCKER_MODE=socket, but /var/run/docker.sock is not mounted` | Add the `/var/run/docker.sock:/var/run/docker.sock` volume (see `docker-compose.yml`) |
 | `the runner user cannot use /var/run/docker.sock` | Rootless Docker or a socket at another path: mount the daemon's actual socket at `/var/run/docker.sock` |
