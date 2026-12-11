@@ -13,9 +13,10 @@ updates:
     commit-message:
       prefix: "deps(actions)"
 
-  # Base image digest (ubuntu:24.04@sha256:...), for OS security updates.
-  # Major versions (e.g. 26.04) change package names such as libicu and
-  # need a manual bump.
+  # Base image: digest updates of ubuntu:24.04 only (security patches).
+  # The image stays on the LTS release. Dependabot sees 24.04 -> 24.10 as a
+  # "minor" and 24.04 -> 26.04 as a "major" update; both are ignored. Moving
+  # to the next LTS is a manual change (package names such as libicu differ).
   - package-ecosystem: docker
     directory: /
     target-branch: develop
@@ -23,6 +24,6 @@ updates:
       interval: weekly
     ignore:
       - dependency-name: ubuntu
-        update-types: ["version-update:semver-major"]
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
     commit-message:
       prefix: "deps(docker)"
