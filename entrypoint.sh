@@ -235,7 +235,7 @@ deregister() {
 
 runner_pid=""
 signal_received=""
-# shellcheck disable=SC2329  # invoked via trap
+# shellcheck disable=SC2317,SC2329  # invoked via trap
 on_signal() {
     local sig="$1"
     [[ -n "${signal_received}" ]] && return 0
@@ -244,7 +244,9 @@ on_signal() {
         log "Received SIG${sig} during a job: letting the job finish. The ephemeral runner exits after it (until docker's stop timeout)."
     else
         log "Received SIG${sig} while idle: stopping the runner."
-        [[ -n "${runner_pid}" ]] && kill -INT -- "-${runner_pid}" 2>/dev/null || true
+        if [[ -n "${runner_pid}" ]]; then
+            kill -INT -- "-${runner_pid}" 2>/dev/null || true
+        fi
     fi
 }
 trap 'on_signal TERM' TERM

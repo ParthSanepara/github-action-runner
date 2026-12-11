@@ -197,7 +197,7 @@ When `develop` is stable, it is merged into `main` with a PR, and the **Release*
 2. **Branch from `develop` and open the PR against `develop`.** Keep diffs focused; refactors belong in their own PR. CI (lint, amd64 + arm64 build, smoke tests) must pass.
 3. **Local sanity check** before pushing — the same checks CI runs:
    ```bash
-   shellcheck entrypoint.sh tests/smoke.sh tests/stub/*.sh
+   shellcheck entrypoint.sh tests/smoke.sh tests/stub/*.sh   # v0.12.0 in CI
    docker build -t github-action-runner:ci .
    tests/smoke.sh github-action-runner:ci
    ```
