@@ -43,14 +43,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Native runners per architecture: no QEMU emulation, so the arm64
+        # build takes about as long as amd64.
+        arch: [amd64, arm64]
+        variant: [full, slim]
         include:
-          # Native runners per architecture: no QEMU emulation, so the arm64
-          # build takes about as long as amd64.
           - arch: amd64
             runner: ubuntu-24.04
           - arch: arm64
             runner: ubuntu-24.04-arm
-    name: build-and-test (${{ matrix.arch }})
+    # The full variant keeps the plain name: it is a required check.
+    name: build-and-test (${{ matrix.arch }}${{ matrix.variant == 'slim' && ', slim' || '' }})
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,9 +65,10 @@ jobs:
         with:
           context: .
           load: true
+          build-args: VARIANT=${{ matrix.variant }}
           tags: github-action-runner:ci
-          cache-from: type=gha,scope=ci-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=ci-${{ matrix.arch }}
+          cache-from: type=gha,scope=ci-${{ matrix.arch }}-${{ matrix.variant }}
+          cache-to: type=gha,mode=max,scope=ci-${{ matrix.arch }}-${{ matrix.variant }}
 
       - name: Smoke tests
         run: tests/smoke.sh github-action-runner:ci

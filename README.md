@@ -91,9 +91,16 @@ docker pull parthsanepara/github-action-runner:1.0.0
 docker pull ghcr.io/parthsanepara/github-action-runner:1.0.0
 ```
 
+Two variants are published:
+
+| Tag | Contents |
+|-----|----------|
+| `X.Y.Z`, `latest` | **Full** (default): everything in [Tools in the image](#tools-in-the-image), including the Docker CLI and build-essential. |
+| `X.Y.Z-slim`, `slim` | **Slim**: no Docker CLI (so no `DOCKER_MODE`) and no build-essential. Smaller and quicker to pull, for jobs that need neither. |
+
 Tags follow the **image release version**, not the underlying actions/runner version. Each [GitHub Release](https://github.com/parthsanepara/github-action-runner/releases) lists the bundled actions/runner version and the image digest; inside an image, it is in the `RUNNER_VERSION` environment variable.
 
-**Development builds:** `ghcr.io/parthsanepara/github-action-runner:edge` follows `develop` (rebuilt after CI passes on each push), and `:sha-<short>` pins one of those builds. They are for trying changes before a release; use a version tag in production.
+**Development builds:** `ghcr.io/parthsanepara/github-action-runner:edge` follows `develop` (rebuilt after CI passes on each push), and `:sha-<short>` pins one of those builds; `:edge-slim` and `:sha-<short>-slim` are the slim variant. They are for trying changes before a release; use a version tag in production.
 
 ## Verifying images
 
@@ -147,7 +154,7 @@ All settings are environment variables.
 
 ### Tools in the image
 
-From Ubuntu 24.04 LTS: `git`, `curl`, `jq`, `python3` (+ `pip`, `venv`), `build-essential` (gcc, make), `openssl`, `xz-utils`, `gnupg`, `zip`/`unzip`, `sudo`. From the vendors' stable channels: Docker CLI with the `compose` and `buildx` plugins, and GitHub CLI (`gh`).
+From Ubuntu 24.04 LTS: `git`, `curl`, `jq`, `python3` (+ `pip`, `venv`), `build-essential` (gcc, make), `openssl`, `xz-utils`, `gnupg`, `zip`/`unzip`, `sudo`. From the vendors' stable channels: Docker CLI with the `compose` and `buildx` plugins, and GitHub CLI (`gh`). The **slim** variant has neither `build-essential` nor the Docker CLI.
 ## Security
 
 The container starts as root under [tini](https://github.com/krallin/tini), mints a registration token with the PAT, and then runs the runner and every job as the unprivileged `runner` user with `GITHUB_PAT`, `GITHUB_PAT_FILE` and `RUNNER_TOKEN` removed from its environment. The PAT is passed to `curl` on stdin, never on a command line.
@@ -225,6 +232,7 @@ Only needed if you're modifying the image.
 
 ```bash
 docker build -t github-action-runner .
+docker build --build-arg VARIANT=slim -t github-action-runner:slim .   # slim variant
 ```
 
 Multi-arch build:
@@ -246,7 +254,7 @@ Releases are cut from `main` only. Merge `develop` into `main` with a PR, then e
 The workflow:
 
 1. scans the image with Trivy, and fails on fixable CRITICAL/HIGH vulnerabilities in OS packages (vulnerabilities in libraries bundled with actions/runner are reported in the run summary; only a runner bump fixes them),
-2. builds and pushes `linux/amd64` + `linux/arm64` to both registries with SBOM and provenance attestations,
+2. builds and pushes `linux/amd64` + `linux/arm64` of both variants (`X.Y.Z`/`latest` and `X.Y.Z-slim`/`slim`) to both registries with SBOM and provenance attestations,
 3. signs the images with cosign,
 4. syncs this README to Docker Hub,
 5. creates the GitHub Release (and the `v<version>` tag, when run by hand),
@@ -283,6 +291,8 @@ When `develop` is stable, it is merged into `main` with a PR, and a release is c
    shellcheck entrypoint.sh docker-job-hook.sh tests/smoke.sh tests/stub/*.sh   # v0.12.0 in CI
    docker build -t github-action-runner:ci .
    tests/smoke.sh github-action-runner:ci
+   # slim variant (CI tests both)
+   docker build --build-arg VARIANT=slim -t github-action-runner:ci-slim . && tests/smoke.sh github-action-runner:ci-slim
    ```
 4. **Update docs** when changing user-visible behavior — `README.md`, `DEPLOYMENT.md`, and `.env.example` should stay in sync.
 5. **Bumping the actions/runner version?** Update `RUNNER_VERSION` *and* both `RUNNER_SHA256_AMD64` / `RUNNER_SHA256_ARM64` in `Dockerfile`. See [Updating the runner version](./DEPLOYMENT.md#updating-the-runner-version) for a one-liner that prints both checksums.

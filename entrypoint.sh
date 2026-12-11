@@ -22,7 +22,8 @@
 #   RUNNER_EPHEMERAL      1 (default) = one job per registration (clean state).
 #                         0 = persistent runner; keeps tool caches between jobs.
 #   RUNNER_DISABLE_UPDATE 1 = pass --disableupdate (no self-update at runtime).
-#   DOCKER_MODE           none (default) | socket = use the host's Docker daemon
+#   DOCKER_MODE           (full image only; the -slim image has no Docker CLI)
+#                         none (default) | socket = use the host's Docker daemon
 #                         through a mounted /var/run/docker.sock.
 #   DOCKER_PRUNE_AFTER_JOB 1 = after each job, remove the containers, networks
 #                         and volumes it created (socket mode, one runner per host).
@@ -117,6 +118,9 @@ case "${docker_mode}" in
     none|socket) ;;
     *) die "DOCKER_MODE must be 'none' or 'socket' (got '${docker_mode}')." ;;
 esac
+if [[ "${docker_mode}" != none && "${IMAGE_VARIANT:-full}" == slim ]]; then
+    die "DOCKER_MODE=${docker_mode} needs the Docker CLI, which the slim image does not have. Use the full image (tag without -slim)."
+fi
 docker_prune="${DOCKER_PRUNE_AFTER_JOB:-0}"
 check_bool DOCKER_PRUNE_AFTER_JOB "${docker_prune}"
 if [[ "${docker_mode}" == "socket" ]]; then

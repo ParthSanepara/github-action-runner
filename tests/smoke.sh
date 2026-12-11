@@ -4,11 +4,16 @@
 #
 #   tests/smoke.sh [image]        default image: github-action-runner:ci
 #
+# The variant (full or slim) is read from the image's IMAGE_VARIANT; Docker
+# tests run on the full image only.
+#
 # Exits non-zero if any test fails.
 set -uo pipefail
 
 IMAGE="${1:-github-action-runner:ci}"
 STUB_IMAGE="${IMAGE}-stub"
+VARIANT="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${IMAGE}" 2>/dev/null | sed -n 's/^IMAGE_VARIANT=//p')"
+echo "Testing ${IMAGE} (variant: ${VARIANT:-unknown})"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PREFIX="gha-smoke-$$"
 FAKE_PAT="ghp_SMOKETESTFAKETOKEN0000000000000000000"
@@ -76,7 +81,11 @@ expect_error "invalid org" "must be an organization name" -e RUNNER_TOKEN=y -e G
 expect_error "invalid RUNNER_SUDO" "RUNNER_SUDO must be 0 or 1" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e RUNNER_SUDO=yes
 expect_error "invalid RUNNER_EPHEMERAL" "RUNNER_EPHEMERAL must be 0 or 1" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e RUNNER_EPHEMERAL=no
 expect_error "invalid DOCKER_MODE" "DOCKER_MODE must be 'none' or 'socket'" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind
-expect_error "socket mode without socket" "/var/run/docker.sock is not mounted" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=socket
+if [[ "${VARIANT}" == slim ]]; then
+    expect_error "slim: socket mode is refused" "the slim image does not have" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=socket
+else
+    expect_error "socket mode without socket" "/var/run/docker.sock is not mounted" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=socket
+fi
 expect_error "prune without socket mode" "DOCKER_PRUNE_AFTER_JOB=1 needs DOCKER_MODE=socket" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_PRUNE_AFTER_JOB=1
 
 # ---------------------------------------------------------------------------
@@ -89,10 +98,18 @@ check "entrypoint is root-owned and not writable by runner" \
     run_in -u runner "${IMAGE}" sh -c '[ "$(stat -c %U /usr/local/bin/entrypoint.sh)" = root ] && [ ! -w /usr/local/bin/entrypoint.sh ]'
 check "no sudoers entry baked into the image" \
     run_in "${IMAGE}" sh -c '[ ! -e /etc/sudoers.d/runner ]'
-check "tools: docker CLI with compose and buildx plugins" \
-    run_in -u runner "${IMAGE}" sh -c 'docker --version && docker compose version && docker buildx version' >/dev/null
-check "tools: gh, python3 (pip, venv), gcc/make, openssl, xz, gpg" \
-    run_in -u runner "${IMAGE}" sh -c 'gh --version && python3 -m pip --version && python3 -m venv --help && gcc --version && make --version && openssl version && xz --version && gpg --version' >/dev/null
+check "variant is full or slim" grep -qxE 'full|slim' <<<"${VARIANT}"
+check "tools: gh, python3 (pip, venv), openssl, xz, gpg" \
+    run_in -u runner "${IMAGE}" sh -c 'gh --version && python3 -m pip --version && python3 -m venv --help && openssl version && xz --version && gpg --version' >/dev/null
+if [[ "${VARIANT}" == slim ]]; then
+    check "slim: no Docker CLI and no compiler" \
+        run_in -u runner "${IMAGE}" sh -c '! command -v docker && ! command -v gcc && [ ! -e /etc/apt/sources.list.d/docker.list ]' >/dev/null
+else
+    check "tools: docker CLI with compose and buildx plugins" \
+        run_in -u runner "${IMAGE}" sh -c 'docker --version && docker compose version && docker buildx version' >/dev/null
+    check "tools: gcc, make" \
+        run_in -u runner "${IMAGE}" sh -c 'gcc --version && make --version' >/dev/null
+fi
 check "health check is configured" \
     test -n "$(docker inspect -f '{{if .Config.Healthcheck}}{{.Config.Healthcheck.Test}}{{end}}' "${IMAGE}")"
 # shellcheck disable=SC2016  # expands inside the container
@@ -194,7 +211,9 @@ docker rm -f "${c}" >/dev/null
 
 # ---------------------------------------------------------------------------
 echo "== Docker socket mode (stub runner, host Docker daemon)"
-if [[ ! -S /var/run/docker.sock ]]; then
+if [[ "${VARIANT}" == slim ]]; then
+    echo "  skip slim image has no Docker CLI"
+elif [[ ! -S /var/run/docker.sock ]]; then
     echo "  skip /var/run/docker.sock not available"
 else
     docker pull -q busybox:stable >/dev/null

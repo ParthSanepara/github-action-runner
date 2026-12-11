@@ -10,10 +10,14 @@ ARG RUNNER_SHA256_ARM64=e129f0ffb318df105d5bfe077981e1e064fda500be5e9f115574f490
 # No default on purpose: a default value overrides the one BuildKit sets per
 # platform, and arm64 images would get the x64 runner (#20).
 ARG TARGETARCH
+# Image variant: full (default) = everything; slim = no Docker CLI and no
+# build-essential (smaller and faster to pull). Released as :X.Y.Z and :X.Y.Z-slim.
+ARG VARIANT=full
 
 ENV DEBIAN_FRONTEND=noninteractive \
     RUNNER_ALLOW_RUNASROOT=0 \
-    RUNNER_VERSION=${RUNNER_VERSION}
+    RUNNER_VERSION=${RUNNER_VERSION} \
+    IMAGE_VARIANT=${VARIANT}
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -22,10 +26,16 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # than relying on installdependencies.sh to pick the right version.
 # `apt-get upgrade` pulls in security fixes released after the base image
 # was built (the release scan fails on fixable OS vulnerabilities).
-# hadolint ignore=DL3008
-RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+# build-essential is left out of the slim variant (${extra} splits on purpose).
+# hadolint ignore=DL3008,SC2086
+RUN case "${VARIANT}" in \
+        full) extra="build-essential" ;; \
+        slim) extra="" ;; \
+        *)    echo "VARIANT must be full or slim (got ${VARIANT})" >&2; exit 1 ;; \
+    esac \
+    && apt-get update && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
-        build-essential \
+        ${extra} \
         ca-certificates \
         curl \
         git \
@@ -48,10 +58,10 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends \
 # *stable* apt channels for Ubuntu 24.04 (noble). The signing keys are checked
 # against their published fingerprints; a rotated key fails the build
 # loudly instead of being trusted silently. There is no Docker daemon in
-# the image: see DOCKER_MODE=socket in entrypoint.sh.
+# the image: see DOCKER_MODE in entrypoint.sh. The slim variant gets gh only.
 ARG DOCKER_GPG_FINGERPRINT=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 ARG GH_CLI_GPG_FINGERPRINT=2C6106201985B60E6C7AC87323F3D4EA75716059
-# hadolint ignore=DL3008
+# hadolint ignore=DL3008,SC2086
 RUN install -m 0755 -d /etc/apt/keyrings \
     && curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc \
     && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
@@ -67,12 +77,11 @@ RUN install -m 0755 -d /etc/apt/keyrings \
         > /etc/apt/sources.list.d/docker.list \
     && echo "deb [arch=${arch} signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
         > /etc/apt/sources.list.d/github-cli.list \
+    && docker_pkgs="" \
+    && if [ "${VARIANT}" = full ]; then docker_pkgs="docker-ce-cli docker-buildx-plugin docker-compose-plugin"; \
+       else rm /etc/apt/sources.list.d/docker.list /etc/apt/keyrings/docker.asc; fi \
     && apt-get update \
-    && apt-get install -y --no-install-recommends \
-        docker-ce-cli \
-        docker-buildx-plugin \
-        docker-compose-plugin \
-        gh \
+    && apt-get install -y --no-install-recommends ${docker_pkgs} gh \
     && rm -rf /var/lib/apt/lists/*
 
 # Non-root user the runner executes as. Passwordless sudo is granted (or not)

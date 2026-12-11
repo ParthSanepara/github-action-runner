@@ -1,6 +1,7 @@
 name: Edge image
 
-# Publishes ghcr.io/parthsanepara/github-action-runner:edge (and :sha-<short>)
+# Publishes ghcr.io/parthsanepara/github-action-runner:edge (and :sha-<short>),
+# plus :edge-slim and :sha-<short>-slim for the slim variant,
 # from develop, so changes can be tried before a release. Runs only after CI
 # passed on a push to develop. Never touches :latest or the version tags.
 on:
@@ -23,6 +24,10 @@ env:
 jobs:
   edge:
     if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    strategy:
+      matrix:
+        variant: [full, slim]
+    name: edge (${{ matrix.variant }})
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -30,6 +35,7 @@ jobs:
       id-token: write   # keyless cosign signing (Sigstore OIDC)
     env:
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      SUFFIX: ${{ matrix.variant == 'slim' && '-slim' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,8 +46,8 @@ jobs:
         run: |
           {
             echo "tags<<EOF"
-            echo "${IMAGE}:edge"
-            echo "${IMAGE}:sha-${HEAD_SHA:0:7}"
+            echo "${IMAGE}:edge${SUFFIX}"
+            echo "${IMAGE}:sha-${HEAD_SHA:0:7}${SUFFIX}"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
@@ -65,18 +71,19 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
+          build-args: VARIANT=${{ matrix.variant }}
           tags: ${{ steps.tags.outputs.tags }}
           provenance: mode=max
           sbom: true
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=edge
+            org.opencontainers.image.version=edge${{ env.SUFFIX }}
             org.opencontainers.image.revision=${{ github.event.workflow_run.head_sha }}
             org.opencontainers.image.title=github-action-runner
             org.opencontainers.image.description=Self-hosted GitHub Actions runner (Ubuntu 24.04), development build from develop
             org.opencontainers.image.licenses=MIT
-          cache-from: type=gha,scope=edge
-          cache-to: type=gha,mode=max,scope=edge
+          cache-from: type=gha,scope=edge-${{ matrix.variant }}
+          cache-to: type=gha,mode=max,scope=edge-${{ matrix.variant }}
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -92,7 +99,7 @@ jobs:
           TAGS: ${{ steps.tags.outputs.tags }}
         run: |
           {
-            echo "### Edge image from \`${HEAD_SHA:0:7}\`"
+            echo "### Edge image (${{ matrix.variant }}) from \`${HEAD_SHA:0:7}\`"
             echo "**Digest**: \`${DIGEST}\`"
             echo '```'
             echo "${TAGS}"
