@@ -3,13 +3,50 @@ services:
     build: .
     image: github-action-runner:latest
     restart: always   # ephemeral runner exits after each job; restart re-registers
+    # On `docker compose stop/down`, a job in progress gets this long to finish.
+    stop_grace_period: 2m
     environment:
-      # Set ONE of GITHUB_PAT (recommended, auto-renews) or RUNNER_TOKEN (one-shot).
+      # Set ONE of GITHUB_PAT (recommended, auto-renews), GITHUB_PAT_FILE,
+      # the GITHUB_APP_* settings (GitHub App) or RUNNER_TOKEN (one-shot).
       GITHUB_PAT: ${GITHUB_PAT:-}
+      GITHUB_PAT_FILE: ${GITHUB_PAT_FILE:-}
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_INSTALLATION_ID: ${GITHUB_APP_INSTALLATION_ID:-}
+      GITHUB_APP_PRIVATE_KEY_FILE: ${GITHUB_APP_PRIVATE_KEY_FILE:-}
       RUNNER_TOKEN: ${RUNNER_TOKEN:-}
       # Set ONE of:
       GITHUB_REPOSITORY: ${GITHUB_REPOSITORY:-}
       GITHUB_ORG: ${GITHUB_ORG:-}
+      # GitHub Enterprise Server or GHE.com only (default: github.com):
+      GITHUB_URL: ${GITHUB_URL:-}
+      GITHUB_API_URL: ${GITHUB_API_URL:-}
       RUNNER_NAME: ${RUNNER_NAME:-}
       RUNNER_LABELS: ${RUNNER_LABELS:-self-hosted,linux}
       RUNNER_GROUP: ${RUNNER_GROUP:-}
+      RUNNER_WORKDIR: ${RUNNER_WORKDIR:-_work}
+      # 1 = jobs get passwordless sudo (and can read the PAT); 0 = no sudo.
+      RUNNER_SUDO: ${RUNNER_SUDO:-1}
+      # 1 = one job per registration (default); 0 = persistent runner.
+      RUNNER_EPHEMERAL: ${RUNNER_EPHEMERAL:-1}
+      RUNNER_DISABLE_UPDATE: ${RUNNER_DISABLE_UPDATE:-0}
+      # none (default) or socket: use the host's Docker daemon. Socket mode also
+      # needs the docker.sock volume below; see "Docker in workflows" in README.
+      DOCKER_MODE: ${DOCKER_MODE:-none}
+      DOCKER_PRUNE_AFTER_JOB: ${DOCKER_PRUNE_AFTER_JOB:-0}
+    # For DOCKER_MODE=socket, uncomment (and see README for RUNNER_WORKDIR):
+    # network_mode: host
+    # volumes:
+    #   - /var/run/docker.sock:/var/run/docker.sock
+    #   - /runner-work:/runner-work
+    # To pass the PAT as a Docker secret instead of an environment variable,
+    # set GITHUB_PAT_FILE=/run/secrets/gh_pat in .env and uncomment:
+    # secrets: [gh_pat]
+    # For a GitHub App, set GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/gh_app_key
+    # in .env and use (instead of gh_pat):
+    # secrets: [gh_app_key]
+
+# secrets:
+#   gh_pat:
+#     file: ./gh_pat.txt   # sudo chown root:root gh_pat.txt && sudo chmod 600 gh_pat.txt
+#   gh_app_key:
+#     file: ./gh_app_key.pem   # sudo chown root:root gh_app_key.pem && sudo chmod 600 gh_app_key.pem

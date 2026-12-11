@@ -1,6 +1,12 @@
 name: Release
 
+# Two ways to release, both from main only:
+#   - push a tag:  git tag v1.2.0 <commit on main> && git push origin v1.2.0
+#     (all registries, both platforms, :latest unless it is a pre-release)
+#   - run the workflow by hand on main with a version (and options, or dry run).
 on:
+  push:
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       version:
@@ -18,7 +24,7 @@ on:
         default: true
         type: boolean
       mark_latest:
-        description: 'Also tag as :latest'
+        description: 'Also tag as :latest and :slim, and mark the GitHub Release as latest (ignored for pre-releases)'
         required: true
         default: true
         type: boolean
@@ -27,104 +33,363 @@ on:
         required: true
         default: 'linux/amd64,linux/arm64'
         type: string
+      dry_run:
+        description: 'Dry run: build and scan only; push, sign and release nothing (allowed on any branch)'
+        required: true
+        default: false
+        type: boolean
 
 env:
   IMAGE_NAME: github-action-runner
+  DOCKERHUB_NAMESPACE: parthsanepara
+  GHCR_NAMESPACE: ghcr.io/parthsanepara
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
+
+# One release at a time.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
-      packages: write   # required to push to ghcr.io
+      contents: write        # create the git tag and GitHub Release
+      packages: write        # push to ghcr.io
+      id-token: write        # keyless cosign signing (Sigstore OIDC)
+      pull-requests: write   # open the back-merge PR into develop
+      actions: write         # start CI on the back-merge PR
+    env:
+      # Inputs are passed through the environment, never interpolated into scripts.
+      IN_VERSION: ${{ inputs.version }}
+      IN_PUSH_DOCKERHUB: ${{ inputs.push_dockerhub }}
+      IN_PUSH_GHCR: ${{ inputs.push_ghcr }}
+      IN_MARK_LATEST: ${{ inputs.mark_latest }}
+      IN_PLATFORMS: ${{ inputs.platforms }}
+      IN_DRY_RUN: ${{ inputs.dry_run }}
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Validate version
+      - name: Settings
+        id: settings
+        # A tag push has no inputs: the version comes from the tag and the
+        # options take their defaults. Later steps use these values only.
         run: |
-          if [[ ! "${{ inputs.version }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
-            echo "::error::Version '${{ inputs.version }}' is not valid semver"
+          # shellcheck disable=SC2034  # read below through ${!name}
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            PUSH_DOCKERHUB=true PUSH_GHCR=true MARK_LATEST=true DRY_RUN=false
+            PLATFORMS=linux/amd64,linux/arm64
+          else
+            VERSION="${IN_VERSION}" PUSH_DOCKERHUB="${IN_PUSH_DOCKERHUB}" PUSH_GHCR="${IN_PUSH_GHCR}"
+            MARK_LATEST="${IN_MARK_LATEST}" PLATFORMS="${IN_PLATFORMS}" DRY_RUN="${IN_DRY_RUN}"
+          fi
+          # Validate free-text values before writing them to GITHUB_ENV, which
+          # a value with a newline could otherwise inject variables into.
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
+            echo "::error::Version '${VERSION}' is not valid semver (tags: v1.2.3 or v1.2.3-rc1)"
             exit 1
           fi
-          if [[ "${{ inputs.push_dockerhub }}" != "true" && "${{ inputs.push_ghcr }}" != "true" ]]; then
+          if [[ ! "${PLATFORMS}" =~ ^linux/(amd64|arm64)(,linux/(amd64|arm64))*$ ]]; then
+            echo "::error::Platforms must be a comma-separated list of linux/amd64 and linux/arm64"
+            exit 1
+          fi
+          # A pre-release (1.2.0-rc1) never moves :latest or :slim.
+          if [[ "${VERSION}" == *-* && "${MARK_LATEST}" == "true" ]]; then
+            echo "::notice::${VERSION} is a pre-release: :latest and :slim are left unchanged."
+            MARK_LATEST=false
+          fi
+          for name in VERSION PUSH_DOCKERHUB PUSH_GHCR MARK_LATEST PLATFORMS DRY_RUN; do
+            echo "${name}=${!name}" >> "$GITHUB_ENV"
+            echo "${name,,}=${!name}" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Validate inputs
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            # The tag must point to main or to a commit already on main.
+            status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/main...${GITHUB_SHA}" --jq .status)"
+            if [[ "${status}" != "identical" && "${status}" != "behind" ]]; then
+              echo "::error::Tag ${GITHUB_REF_NAME} points to ${GITHUB_SHA}, which is not on main. Releases are cut from main only: delete the tag and tag a commit on main."
+              exit 1
+            fi
+          elif [[ "${DRY_RUN}" != "true" && "${GITHUB_REF}" != "refs/heads/main" ]]; then
+            echo "::error::Releases are cut from main only (this run is on ${GITHUB_REF_NAME}). Merge develop into main first, or use dry_run."
+            exit 1
+          fi
+          if [[ "${PUSH_DOCKERHUB}" != "true" && "${PUSH_GHCR}" != "true" ]]; then
             echo "::error::At least one registry must be selected"
             exit 1
           fi
+          if [[ "${GITHUB_EVENT_NAME}" != "push" && "${DRY_RUN}" != "true" ]] \
+              && gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/v${VERSION}" >/dev/null 2>&1; then
+            echo "::error::Tag v${VERSION} already exists. Pick a new version."
+            exit 1
+          fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Read runner version from Dockerfile
         id: dockerfile
-        run: |
-          echo "runner_version=$(awk -F'=' '/^ARG RUNNER_VERSION=/{print $2}' Dockerfile)" >> "$GITHUB_OUTPUT"
+        run: echo "runner_version=$(sed -n 's/^ARG RUNNER_VERSION=//p' Dockerfile)" >> "$GITHUB_OUTPUT"
 
-      - name: Compute tags
+      - name: Compute image names and tags
         id: tags
         run: |
-          tags=""
-          if [[ "${{ inputs.push_dockerhub }}" == "true" ]]; then
-            tags+="${{ secrets.DOCKERHUB_USERNAME }}/${IMAGE_NAME}:${{ inputs.version }}\n"
-            [[ "${{ inputs.mark_latest }}" == "true" ]] && tags+="${{ secrets.DOCKERHUB_USERNAME }}/${IMAGE_NAME}:latest\n"
-          fi
-          if [[ "${{ inputs.push_ghcr }}" == "true" ]]; then
-            tags+="ghcr.io/parthsanepara/${IMAGE_NAME}:${{ inputs.version }}\n"
-            [[ "${{ inputs.mark_latest }}" == "true" ]] && tags+="ghcr.io/parthsanepara/${IMAGE_NAME}:latest\n"
-          fi
+          images=()
+          [[ "${PUSH_DOCKERHUB}" == "true" ]] && images+=("${DOCKERHUB_NAMESPACE}/${IMAGE_NAME}")
+          [[ "${PUSH_GHCR}" == "true" ]] && images+=("${GHCR_NAMESPACE}/${IMAGE_NAME}")
+          # full: :X.Y.Z and :latest; slim: :X.Y.Z-slim and :slim
+          tags=() slim_tags=()
+          for image in "${images[@]}"; do
+            tags+=("${image}:${VERSION}")
+            slim_tags+=("${image}:${VERSION}-slim")
+            if [[ "${MARK_LATEST}" == "true" ]]; then
+              tags+=("${image}:latest")
+              slim_tags+=("${image}:slim")
+            fi
+          done
           {
-            echo "list<<EOF"
-            echo -e "${tags}"
-            echo "EOF"
+            echo "images<<EOF"; printf '%s\n' "${images[@]}"; echo "EOF"
+            echo "tags<<EOF"; printf '%s\n' "${tags[@]}"; echo "EOF"
+            echo "slim_tags<<EOF"; printf '%s\n' "${slim_tags[@]}"; echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      # ---- Vulnerability scan (amd64 images, loaded locally) ------------------
+      - name: Build full image for scanning
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          build-args: VARIANT=full
+          tags: ${{ env.IMAGE_NAME }}:scan-full
+          cache-from: type=gha,scope=release-full
+          cache-to: type=gha,mode=max,scope=release-full
+
+      - name: Build slim image for scanning
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          build-args: VARIANT=slim
+          tags: ${{ env.IMAGE_NAME }}:scan-slim
+          cache-from: type=gha,scope=release-slim
+          cache-to: type=gha,mode=max,scope=release-slim
+
+      - name: Scan OS packages (blocking)
+        # Fails on fixable CRITICAL/HIGH vulnerabilities in Ubuntu packages,
+        # which a rebuild (apt-get upgrade) or a base-image bump can fix.
+        run: |
+          for variant in full slim; do
+            echo "== ${variant}"
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "${TRIVY_IMAGE}" \
+              image --quiet --pkg-types os --severity CRITICAL,HIGH --ignore-unfixed \
+              --exit-code 1 "${IMAGE_NAME}:scan-${variant}"
+          done
+
+      - name: Scan runner libraries (report only)
+        # Vulnerabilities in libraries bundled with actions/runner (Node.js,
+        # .NET) can only be fixed by a runner bump; report them, do not block.
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "${TRIVY_IMAGE}" \
+            image --quiet --pkg-types library --severity CRITICAL,HIGH --ignore-unfixed \
+            --format json "${IMAGE_NAME}:scan-full" > trivy-libs.json
+          counts="$(jq -r '[.Results[]?.Vulnerabilities[]?] | group_by(.Severity) | map("\(length) \(.[0].Severity)") | join(", ")' trivy-libs.json)"
+          echo "Fixable vulnerabilities in bundled runner libraries: ${counts:-none}"
+          {
+            echo "### Vulnerability scan"
+            echo "- OS packages (full and slim): no fixable CRITICAL/HIGH vulnerabilities"
+            echo "- Libraries bundled with actions/runner (fixable only by a runner bump): ${counts:-none}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # ---- Build, push, sign ---------------------------------------------------
       - name: Login to Docker Hub
-        if: inputs.push_dockerhub
-        uses: docker/login-action@v3
+        if: steps.settings.outputs.push_dockerhub == 'true' && steps.settings.outputs.dry_run != 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Login to GitHub Container Registry
-        if: inputs.push_ghcr
-        uses: docker/login-action@v3
+        if: steps.settings.outputs.push_ghcr == 'true' && steps.settings.outputs.dry_run != 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build & push
-        uses: docker/build-push-action@v6
+      - name: Build & push (full)
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          file: ./Dockerfile
-          platforms: ${{ inputs.platforms }}
-          push: true
-          tags: ${{ steps.tags.outputs.list }}
-          build-args: |
-            RUNNER_VERSION=${{ steps.dockerfile.outputs.runner_version }}
+          platforms: ${{ steps.settings.outputs.platforms }}
+          push: ${{ steps.settings.outputs.dry_run != 'true' }}
+          build-args: VARIANT=full
+          tags: ${{ steps.tags.outputs.tags }}
+          # SLSA provenance and an SBOM, attached to the image as attestations.
+          provenance: mode=max
+          sbom: true
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=${{ inputs.version }}
+            org.opencontainers.image.version=${{ steps.settings.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.title=${{ env.IMAGE_NAME }}
             org.opencontainers.image.description=Self-hosted GitHub Actions runner (Ubuntu 24.04)
             org.opencontainers.image.licenses=MIT
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=release-full
+          cache-to: type=gha,mode=max,scope=release-full
 
-      - name: Summary
+      - name: Build & push (slim)
+        id: build_slim
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ steps.settings.outputs.platforms }}
+          push: ${{ steps.settings.outputs.dry_run != 'true' }}
+          build-args: VARIANT=slim
+          tags: ${{ steps.tags.outputs.slim_tags }}
+          provenance: mode=max
+          sbom: true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.settings.outputs.version }}-slim
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=${{ env.IMAGE_NAME }}
+            org.opencontainers.image.description=Self-hosted GitHub Actions runner (Ubuntu 24.04), slim: no Docker CLI or build-essential
+            org.opencontainers.image.licenses=MIT
+          cache-from: type=gha,scope=release-slim
+          cache-to: type=gha,mode=max,scope=release-slim
+
+      - name: Install cosign
+        if: steps.settings.outputs.dry_run != 'true'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign images (keyless)
+        if: steps.settings.outputs.dry_run != 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SLIM_DIGEST: ${{ steps.build_slim.outputs.digest }}
+          IMAGES: ${{ steps.tags.outputs.images }}
+        run: |
+          while read -r image; do
+            [[ -n "${image}" ]] || continue
+            cosign sign --yes "${image}@${DIGEST}"
+            cosign sign --yes "${image}@${SLIM_DIGEST}"
+          done <<<"${IMAGES}"
+
+      - name: Sync README to Docker Hub
+        if: steps.settings.outputs.push_dockerhub == 'true' && steps.settings.outputs.dry_run != 'true'
+        uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5.0.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ${{ env.DOCKERHUB_NAMESPACE }}/${{ env.IMAGE_NAME }}
+          readme-filepath: ./README.md
+          # Rewrite relative links (./DEPLOYMENT.md, #security) to absolute GitHub URLs.
+          enable-url-completion: true
+          short-description: Ephemeral self-hosted GitHub Actions runner (Ubuntu 24.04, amd64/arm64)
+
+      # ---- GitHub Release ------------------------------------------------------
+      - name: Create GitHub Release
+        if: steps.settings.outputs.dry_run != 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SLIM_DIGEST: ${{ steps.build_slim.outputs.digest }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+          SLIM_TAGS: ${{ steps.tags.outputs.slim_tags }}
+          RUNNER_VERSION: ${{ steps.dockerfile.outputs.runner_version }}
         run: |
           {
-            echo "### Released \`${{ inputs.version }}\`"
-            echo ""
-            echo "**Runner**: ${{ steps.dockerfile.outputs.runner_version }}"
-            echo "**Platforms**: ${{ inputs.platforms }}"
-            echo ""
-            echo "**Tags pushed:**"
+            echo "**actions/runner:** [${RUNNER_VERSION}](https://github.com/actions/runner/releases/tag/v${RUNNER_VERSION})"
+            echo "**Platforms:** ${PLATFORMS}"
+            echo "**Digest (full):** \`${DIGEST}\`"
+            echo "**Digest (slim):** \`${SLIM_DIGEST}\`"
+            echo
+            echo "### Images"
+            echo "Full (Docker CLI, build-essential):"
             echo '```'
-            echo -e "${{ steps.tags.outputs.list }}"
+            echo "${TAGS}"
+            echo '```'
+            echo "Slim (no Docker CLI, no build-essential):"
+            echo '```'
+            echo "${SLIM_TAGS}"
+            echo '```'
+            echo
+            echo "### Verify the signature"
+            echo '```bash'
+            echo "cosign verify ${GHCR_NAMESPACE}/${IMAGE_NAME}:${VERSION} \\"
+            echo "  --certificate-identity https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF} \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com"
+            echo '```'
+          } > release-notes.md
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            args=(--verify-tag)   # the pushed tag
+          else
+            args=(--target "${GITHUB_SHA}")   # creates the tag
+          fi
+          args+=(--title "v${VERSION}" --notes-file release-notes.md --generate-notes)
+          [[ "${VERSION}" == *-* ]] && args+=(--prerelease)
+          if [[ "${MARK_LATEST}" == "true" && "${VERSION}" != *-* ]]; then
+            args+=(--latest)
+          else
+            args+=(--latest=false)
+          fi
+          gh release create "v${VERSION}" "${args[@]}"
+
+      # ---- Back-merge ------------------------------------------------------------
+      - name: Open back-merge PR (main → develop)
+        # Keeps release-time changes and hotfixes from being lost on develop.
+        if: steps.settings.outputs.dry_run != 'true'
+        run: |
+          ahead="$(gh api "repos/${GITHUB_REPOSITORY}/compare/develop...main" --jq .ahead_by)"
+          if (( ahead == 0 )); then
+            echo "develop already contains main; no back-merge needed."
+            exit 0
+          fi
+          if [[ -n "$(gh pr list --base develop --head main --state open --json number --jq '.[].number')" ]]; then
+            echo "A back-merge PR is already open."
+            exit 0
+          fi
+          gh pr create --base develop --head main \
+            --title "Back-merge main into develop after v${VERSION}" \
+            --body "Brings the release commits of v${VERSION} (and any hotfixes) back into \`develop\`. Merge with a **merge commit**, not squash, so the two branches share history.
+
+          _Opened by the Release workflow._"
+          # PRs opened with GITHUB_TOKEN do not trigger pull_request workflows;
+          # start CI on main so its checks attach to the PR head.
+          gh workflow run ci.yml --ref main
+
+      - name: Summary
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SLIM_DIGEST: ${{ steps.build_slim.outputs.digest }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+          SLIM_TAGS: ${{ steps.tags.outputs.slim_tags }}
+          RUNNER_VERSION: ${{ steps.dockerfile.outputs.runner_version }}
+        run: |
+          {
+            if [[ "${DRY_RUN}" == "true" ]]; then
+              echo "### Dry run for \`${VERSION}\`: nothing was pushed, signed or released"
+            else
+              echo "### Released \`${VERSION}\`"
+            fi
+            echo ""
+            echo "**Runner**: ${RUNNER_VERSION}"
+            echo "**Platforms**: ${PLATFORMS}"
+            echo "**Digest (full)**: \`${DIGEST}\`"
+            echo "**Digest (slim)**: \`${SLIM_DIGEST}\`"
+            echo ""
+            echo "**Tags:**"
+            echo '```'
+            echo "${TAGS}"
+            echo "${SLIM_TAGS}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

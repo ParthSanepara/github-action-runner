@@ -1,0 +1,357 @@
+#!/usr/bin/env bash
+# Smoke tests for the runner image. Needs Docker; does not need GitHub
+# credentials (the PAT tests use a fake token, which GitHub rejects with 401).
+#
+#   tests/smoke.sh [image]        default image: github-action-runner:ci
+#
+# The variant (full or slim) is read from the image's IMAGE_VARIANT; Docker
+# tests run on the full image only.
+#
+# Exits non-zero if any test fails.
+set -uo pipefail
+
+IMAGE="${1:-github-action-runner:ci}"
+STUB_IMAGE="${IMAGE}-stub"
+VARIANT="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${IMAGE}" 2>/dev/null | sed -n 's/^IMAGE_VARIANT=//p')"
+echo "Testing ${IMAGE} (variant: ${VARIANT:-unknown})"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+PREFIX="gha-smoke-$$"
+FAKE_PAT="ghp_SMOKETESTFAKETOKEN0000000000000000000"
+
+passed=0
+failed=0
+pass() { echo "  ok   $1"; passed=$((passed + 1)); }
+fail() { echo "  FAIL $1"; failed=$((failed + 1)); }
+check() { local name="$1"; shift; if "$@"; then pass "${name}"; else fail "${name}"; fi; }
+# quiet <command...>: run a check's command without its output (the check's
+# own ok/FAIL line must stay visible, so do not redirect `check` itself).
+quiet() { "$@" >/dev/null 2>&1; }
+
+cleanup() {
+    docker ps -aq --filter "name=${PREFIX}" | xargs -r docker rm -f >/dev/null 2>&1
+    docker network ls -q --filter "name=${PREFIX}" | xargs -r docker network rm >/dev/null 2>&1
+    docker volume ls -q --filter "name=${PREFIX}" | xargs -r docker volume rm >/dev/null 2>&1
+}
+trap cleanup EXIT
+
+# wait_for_log <container> <pattern> <seconds>
+wait_for_log() {
+    local i
+    for ((i = 0; i < $3 * 2; i++)); do
+        grep -q -- "$2" < <(docker logs "$1" 2>&1) && return 0
+        sleep 0.5
+    done
+    echo "    (timed out waiting for '$2'; logs follow)"
+    docker logs "$1" 2>&1 | indent
+    return 1
+}
+
+indent() { sed 's/^/    | /'; }
+# lacks <pattern> <text>: true if text does not contain pattern
+lacks() { ! grep -q -- "$1" <<<"$2"; }
+# before <pattern-a> <pattern-b> <text>: both occur and a comes first
+before() {
+    local a b
+    a="$(grep -n -m1 -- "$1" <<<"$3" | cut -d: -f1)"
+    b="$(grep -n -m1 -- "$2" <<<"$3" | cut -d: -f1)"
+    [[ -n "${a}" && -n "${b}" && "${a}" -lt "${b}" ]]
+}
+exit_code() { docker inspect -f '{{.State.ExitCode}}' "$1"; }
+
+# ---------------------------------------------------------------------------
+echo "== Configuration errors"
+# expect_error <name> <message> [docker run args...]
+expect_error() {
+    local name="$1" message="$2" out rc
+    shift 2
+    out="$(timeout 30 docker run --rm "$@" "${IMAGE}" 2>&1)"
+    rc=$?
+    if [[ ${rc} -eq 1 ]] && grep -qF -- "${message}" <<<"${out}"; then
+        pass "${name}"
+    else
+        fail "${name} (exit ${rc})"
+        indent <<<"${out}"
+    fi
+}
+expect_error "no auth" "Set either GITHUB_PAT" -e GITHUB_REPOSITORY=a/b
+expect_error "PAT and RUNNER_TOKEN" "Set only one auth method (got GITHUB_PAT and RUNNER_TOKEN)" -e GITHUB_PAT=x -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b
+expect_error "app ID without key file" "needs both GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY_FILE" -e GITHUB_APP_ID=1 -e GITHUB_REPOSITORY=a/b
+expect_error "invalid app ID" "GITHUB_APP_ID must be the app's numeric App ID or its Client ID" -e GITHUB_APP_ID=my-app -e GITHUB_APP_PRIVATE_KEY_FILE=/etc/hostname -e GITHUB_REPOSITORY=a/b
+expect_error "invalid installation ID" "GITHUB_APP_INSTALLATION_ID must be numeric" -e GITHUB_APP_ID=1 -e GITHUB_APP_INSTALLATION_ID=x -e GITHUB_APP_PRIVATE_KEY_FILE=/etc/hostname -e GITHUB_REPOSITORY=a/b
+expect_error "missing app key file" "does not exist or is not readable" -e GITHUB_APP_ID=1 -e GITHUB_APP_PRIVATE_KEY_FILE=/nope -e GITHUB_REPOSITORY=a/b
+expect_error "app key file is not a key" "is not a valid private key" -e GITHUB_APP_ID=1 -e GITHUB_APP_PRIVATE_KEY_FILE=/etc/hostname -e GITHUB_REPOSITORY=a/b
+expect_error "GITHUB_PAT and GITHUB_PAT_FILE" "GITHUB_PAT or GITHUB_PAT_FILE, not both" -e GITHUB_PAT=x -e GITHUB_PAT_FILE=/etc/hostname -e GITHUB_REPOSITORY=a/b
+expect_error "missing GITHUB_PAT_FILE" "does not exist or is not readable" -e GITHUB_PAT_FILE=/nope -e GITHUB_REPOSITORY=a/b
+expect_error "no scope" "Set either GITHUB_REPOSITORY or GITHUB_ORG" -e RUNNER_TOKEN=y
+expect_error "repo and org" "Set GITHUB_REPOSITORY OR GITHUB_ORG, not both" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e GITHUB_ORG=c
+expect_error "repo given as URL" "must be 'owner/repo'" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=https://github.com/a/b
+expect_error "invalid org" "must be an organization name" -e RUNNER_TOKEN=y -e GITHUB_ORG=-bad
+expect_error "GITHUB_URL with a path" "GITHUB_URL must be the server's base URL" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e GITHUB_URL=https://ghes.example.com/a/b
+expect_error "GITHUB_URL without scheme" "GITHUB_URL must be the server's base URL" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e GITHUB_URL=ghes.example.com
+expect_error "invalid GITHUB_API_URL" "GITHUB_API_URL must be a URL" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e GITHUB_API_URL=ftp://x
+expect_error "invalid RUNNER_SUDO" "RUNNER_SUDO must be 0 or 1" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e RUNNER_SUDO=yes
+expect_error "invalid RUNNER_EPHEMERAL" "RUNNER_EPHEMERAL must be 0 or 1" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e RUNNER_EPHEMERAL=no
+expect_error "invalid DOCKER_MODE" "DOCKER_MODE must be 'none', 'socket' or 'dind'" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=podman
+if [[ "${VARIANT}" == slim ]]; then
+    expect_error "slim: socket mode is refused" "the slim image does not have" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=socket
+    expect_error "slim: dind mode is refused" "the slim image does not have" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind -e DOCKER_HOST=tcp://docker:2376
+else
+    expect_error "dind mode without DOCKER_HOST" "DOCKER_MODE=dind needs DOCKER_HOST" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind
+    expect_error "dind mode with a unix DOCKER_HOST" "DOCKER_HOST must be tcp://host:port" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind -e DOCKER_HOST=unix:///var/run/docker.sock
+    expect_error "dind mode, invalid DOCKER_WAIT_TIMEOUT" "DOCKER_WAIT_TIMEOUT must be a number" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind -e DOCKER_HOST=tcp://docker:2376 -e DOCKER_WAIT_TIMEOUT=soon
+    expect_error "dind mode, no daemon" "did not answer within 2s" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind -e DOCKER_HOST=tcp://127.0.0.1:2376 -e DOCKER_WAIT_TIMEOUT=2
+    expect_error "socket mode without socket" "/var/run/docker.sock is not mounted" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=socket
+fi
+expect_error "prune without socket mode" "DOCKER_PRUNE_AFTER_JOB=1 needs DOCKER_MODE=socket" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_PRUNE_AFTER_JOB=1
+
+# ---------------------------------------------------------------------------
+echo "== Image"
+run_in() { docker run --rm --entrypoint "" "$@"; }
+check "runner user exists, not root" \
+    test "$(run_in "${IMAGE}" id -u runner)" != "0"
+# shellcheck disable=SC2016  # expands inside the container
+check "entrypoint is root-owned and not writable by runner" \
+    run_in -u runner "${IMAGE}" sh -c '[ "$(stat -c %U /usr/local/bin/entrypoint.sh)" = root ] && [ ! -w /usr/local/bin/entrypoint.sh ]'
+check "no sudoers entry baked into the image" \
+    run_in "${IMAGE}" sh -c '[ ! -e /etc/sudoers.d/runner ]'
+check "variant is full or slim" grep -qxE 'full|slim' <<<"${VARIANT}"
+check "tools: gh, python3 (pip, venv), openssl, xz, gpg" \
+    quiet run_in -u runner "${IMAGE}" sh -c 'gh --version && python3 -m pip --version && python3 -m venv --help && openssl version && xz --version && gpg --version'
+if [[ "${VARIANT}" == slim ]]; then
+    check "slim: no Docker CLI and no compiler" \
+        quiet run_in -u runner "${IMAGE}" sh -c '! command -v docker && ! command -v gcc && [ ! -e /etc/apt/sources.list.d/docker.list ]'
+else
+    check "tools: docker CLI with compose and buildx plugins" \
+        quiet run_in -u runner "${IMAGE}" sh -c 'docker --version && docker compose version && docker buildx version'
+    check "tools: gcc, make" \
+        quiet run_in -u runner "${IMAGE}" sh -c 'gcc --version && make --version'
+fi
+check "health check is configured" \
+    test -n "$(docker inspect -f '{{if .Config.Healthcheck}}{{.Config.Healthcheck.Test}}{{end}}' "${IMAGE}")"
+# shellcheck disable=SC2016  # expands inside the container
+check "apt lists cleaned" \
+    run_in "${IMAGE}" sh -c '[ -z "$(ls -A /var/lib/apt/lists | grep -v -e ^partial$ -e ^lock$)" ]'
+expected_version="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${IMAGE}" | sed -n 's/^RUNNER_VERSION=//p')"
+# Fails with "Exec format error" if the runner was built for another arch (#20).
+version_out="$(run_in -u runner -w /home/runner "${IMAGE}" ./config.sh --version 2>&1)"
+if [[ "$(tail -n1 <<<"${version_out}" | tr -d '[:space:]')" == "${expected_version}" ]]; then
+    pass "config.sh --version matches RUNNER_VERSION (${expected_version})"
+else
+    fail "config.sh --version matches RUNNER_VERSION (${expected_version})"
+    indent <<<"${version_out}"
+fi
+
+# ---------------------------------------------------------------------------
+echo "== PAT handling (fake PAT, GitHub answers 401)"
+for sudo in 1 0; do
+    c="${PREFIX}-pat${sudo}"
+    docker run -d --name "${c}" -e GITHUB_PAT="${FAKE_PAT}" -e GITHUB_REPOSITORY=octocat/hello-world \
+        -e RUNNER_SUDO="${sudo}" -e RUNNER_GROUP=ignored "${IMAGE}" >/dev/null
+    if ! wait_for_log "${c}" "Waiting 60s before exiting" 60; then
+        fail "RUNNER_SUDO=${sudo}: 401 is reported and the restart loop is slowed"
+        continue
+    fi
+    pass "RUNNER_SUDO=${sudo}: 401 is reported and the restart loop is slowed"
+    logs="$(docker logs "${c}" 2>&1)"
+    check "RUNNER_SUDO=${sudo}: GitHub's message and a hint are shown" \
+        grep -q "HTTP 401 - Bad credentials" <<<"${logs}"
+    check "RUNNER_SUDO=${sudo}: RUNNER_GROUP ignored for repo runner with a warning" \
+        grep -q "RUNNER_GROUP is only used for organization runners" <<<"${logs}"
+    check "RUNNER_SUDO=${sudo}: PAT never appears in the logs" \
+        lacks "${FAKE_PAT}" "${logs}"
+    check "RUNNER_SUDO=${sudo}: tini is PID 1" \
+        test "$(docker exec "${c}" cat /proc/1/comm)" = "tini"
+    check "RUNNER_SUDO=${sudo}: runner user cannot read PID 1's environment" \
+        bash -c "! docker exec -u runner '${c}' cat /proc/1/environ >/dev/null 2>&1"
+    if [[ "${sudo}" == 1 ]]; then
+        check "RUNNER_SUDO=1: passwordless sudo works" docker exec -u runner "${c}" sudo -n true
+        check "RUNNER_SUDO=1: warning about PAT exposure is logged" \
+            grep -q "jobs can use sudo and can therefore read the PAT" <<<"${logs}"
+    else
+        check "RUNNER_SUDO=0: sudo is refused" bash -c "! docker exec -u runner '${c}' sudo -n true 2>/dev/null"
+    fi
+    docker rm -f "${c}" >/dev/null
+done
+
+# ---------------------------------------------------------------------------
+echo "== GitHub Enterprise Server / GHE.com API addresses (fake PAT)"
+# expect_api <name> <expected token URL> [docker run args...]: the token is
+# requested from the right API; the request itself is not awaited.
+expect_api() {
+    local name="$1" url="$2" c="${PREFIX}-api"
+    shift 2
+    docker run -d --name "${c}" -e GITHUB_PAT="${FAKE_PAT}" "$@" "${IMAGE}" >/dev/null
+    check "${name}" wait_for_log "${c}" "Requesting a registration token from ${url}" 20
+    docker rm -f "${c}" >/dev/null
+}
+expect_api "GHES: API is <GITHUB_URL>/api/v3" \
+    "https://ghes.invalid/api/v3/repos/a/b/actions/runners/registration-token" \
+    -e GITHUB_URL=https://ghes.invalid -e GITHUB_REPOSITORY=a/b
+expect_api "GHE.com: API is api.<name>.ghe.com" \
+    "https://api.octo-corp.ghe.com/orgs/octo/actions/runners/registration-token" \
+    -e GITHUB_URL=https://octo-corp.ghe.com/ -e GITHUB_ORG=octo
+expect_api "GITHUB_API_URL overrides the derived address" \
+    "https://api.ghes.invalid/v3/repos/a/b/actions/runners/registration-token" \
+    -e GITHUB_URL=https://ghes.invalid -e GITHUB_API_URL=https://api.ghes.invalid/v3/ -e GITHUB_REPOSITORY=a/b
+
+# ---------------------------------------------------------------------------
+echo "== GitHub App auth (throwaway key, unknown app ID: GitHub answers 404)"
+keydir="$(mktemp -d)"
+openssl genrsa -out "${keydir}/app.pem" 2048 2>/dev/null
+chmod 644 "${keydir}/app.pem"   # the container's root must read it whatever the host uid
+for lookup in auto 1; do
+    c="${PREFIX}-app-${lookup}"
+    install_id=()
+    [[ "${lookup}" != auto ]] && install_id=(-e GITHUB_APP_INSTALLATION_ID="${lookup}")
+    docker run -d --name "${c}" -v "${keydir}/app.pem:/run/secrets/app.pem:ro" \
+        -e GITHUB_APP_ID=1 -e GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/app.pem "${install_id[@]}" \
+        -e GITHUB_REPOSITORY=octocat/hello-world "${IMAGE}" >/dev/null
+    if ! wait_for_log "${c}" "Waiting 60s before exiting" 60; then
+        fail "app (installation ${lookup}): 404 is reported and the restart loop is slowed"
+        continue
+    fi
+    pass "app (installation ${lookup}): 404 is reported and the restart loop is slowed"
+    logs="$(docker logs "${c}" 2>&1)"
+    if [[ "${lookup}" == auto ]]; then
+        check "app: installation is looked up when not given" grep -q "refused the app installation lookup request: HTTP 404 - Integration not found" <<<"${logs}"
+    else
+        check "app: given installation ID is used directly" grep -q "refused the installation-token request: HTTP 404 - Integration not found" <<<"${logs}"
+    fi
+    check "app (installation ${lookup}): app-specific hint is shown" grep -q "no GitHub App has the ID '1'" <<<"${logs}"
+    check "app (installation ${lookup}): sudo warning names the app key" grep -q "can therefore read the GitHub App's private key" <<<"${logs}"
+    check "app (installation ${lookup}): private key not in the logs" lacks "PRIVATE KEY" "${logs}"
+    check "app (installation ${lookup}): JWT not in the logs" lacks "eyJhbGciOi" "${logs}"
+    docker rm -f "${c}" >/dev/null
+done
+rm -rf "${keydir}"
+
+# ---------------------------------------------------------------------------
+echo "== Lifecycle (stub config.sh / run.sh)"
+docker build -q --build-arg IMAGE="${IMAGE}" -t "${STUB_IMAGE}" "${HERE}/stub" >/dev/null || { fail "build stub image"; exit 1; }
+
+start_stub() { docker run -d --name "$1" -e RUNNER_TOKEN=AFAKEREGTOKEN -e GITHUB_REPOSITORY=a/b "${@:2}" "${STUB_IMAGE}" >/dev/null; }
+
+c="${PREFIX}-idle"
+start_stub "${c}" -e RUNNER_WORKDIR=/runner-work
+wait_for_log "${c}" "stub run.sh" 20 >/dev/null
+logs="$(docker logs "${c}" 2>&1)"
+check "config.sh and run.sh run as the runner user" lacks "uid=0 " "${logs}"
+check "no secrets in config.sh's environment" lacks "secrets in env: [1-9]" "${logs}"
+check "config.sh gets --ephemeral, --replace and the work directory" \
+    grep -q -- "--work /runner-work --unattended --replace --ephemeral" <<<"${logs}"
+check "absolute RUNNER_WORKDIR is created and owned by runner" \
+    test "$(docker exec "${c}" stat -c %U /runner-work)" = "runner"
+docker stop -t 20 "${c}" >/dev/null
+logs="$(docker logs "${c}" 2>&1)"
+check "idle SIGTERM stops run.sh" grep -q "stub run.sh\] got INT" <<<"${logs}"
+check "idle SIGTERM deregisters" grep -q "stub config.sh\] uid=[0-9]* args: remove" <<<"${logs}"
+check "idle SIGTERM exits 143" test "$(exit_code "${c}")" = 143
+check "no unexpected errors during start and idle stop" lacks "unexpected failure" "${logs}"
+
+c="${PREFIX}-busy"
+start_stub "${c}" -e FAKE_JOB=6
+wait_for_log "${c}" "stub run.sh" 20 >/dev/null
+sleep 1
+docker stop -t 30 "${c}" >/dev/null
+logs="$(docker logs "${c}" 2>&1)"
+check "SIGTERM during a job lets the job finish first" \
+    before "job done" "args: remove" "${logs}"
+check "SIGTERM during a job exits 143" test "$(exit_code "${c}")" = 143
+check "no unexpected errors during a stop mid-job" lacks "unexpected failure" "${logs}"
+
+c="${PREFIX}-done"
+start_stub "${c}" -e FAKE_JOB=1
+wait_for_log "${c}" "job done" 20 >/dev/null
+sleep 1
+check "runner exits 0 after its job" test "$(exit_code "${c}")" = 0
+check "no deregistration after a normal job end" lacks "args: remove" "$(docker logs "${c}" 2>&1)"
+docker start "${c}" >/dev/null
+sleep 3
+check "docker restart reconfigures despite leftover .runner" \
+    test "$(docker logs "${c}" 2>&1 | grep -c 'args: --url')" = 2
+c="${PREFIX}-ghes"
+start_stub "${c}" -e GITHUB_URL=https://ghes.example.com
+wait_for_log "${c}" "stub run.sh" 20 >/dev/null
+check "GITHUB_URL: config.sh registers at <GITHUB_URL>/<owner>/<repo>" \
+    grep -q -- "args: --url https://ghes.example.com/a/b " <<<"$(docker logs "${c}" 2>&1)"
+docker rm -f "${c}" >/dev/null
+
+c="${PREFIX}-persist"
+start_stub "${c}" -e RUNNER_EPHEMERAL=0 -e RUNNER_DISABLE_UPDATE=1
+wait_for_log "${c}" "stub run.sh" 20 >/dev/null
+logs="$(docker logs "${c}" 2>&1)"
+check "RUNNER_EPHEMERAL=0 registers without --ephemeral" bash -c '! grep -q -- "--ephemeral" <<<"$1"' _ "$(grep 'args: --url' <<<"${logs}")"
+check "RUNNER_DISABLE_UPDATE=1 passes --disableupdate" grep -q -- "--disableupdate" <<<"${logs}"
+docker rm -f "${c}" >/dev/null
+
+# ---------------------------------------------------------------------------
+echo "== Docker socket mode (stub runner, host Docker daemon)"
+if [[ "${VARIANT}" == slim ]]; then
+    echo "  skip slim image has no Docker CLI"
+elif [[ ! -S /var/run/docker.sock ]]; then
+    echo "  skip /var/run/docker.sock not available"
+else
+    docker pull -q busybox:stable >/dev/null
+    sock=(-v /var/run/docker.sock:/var/run/docker.sock -e DOCKER_MODE=socket)
+
+    c="${PREFIX}-sock"
+    start_stub "${c}" "${sock[@]}"
+    wait_for_log "${c}" "stub run.sh" 30 >/dev/null
+    check "socket mode: daemon detected at start" grep -q "using the host's Docker daemon" <<<"$(docker logs "${c}" 2>&1)"
+    check "socket mode: runner user can use Docker (socket GID $(stat -c %g /var/run/docker.sock))" \
+        quiet docker exec -u runner "${c}" docker info --format '{{.ServerVersion}}'
+    docker rm -f "${c}" >/dev/null
+
+    # A container that exists before the job must survive the cleanup.
+    docker create --name "${PREFIX}-keep" busybox:stable true >/dev/null
+    c="${PREFIX}-prune"
+    start_stub "${c}" "${sock[@]}" -e DOCKER_PRUNE_AFTER_JOB=1 -e FAKE_JOB=1 \
+        -e FAKE_JOB_SCRIPT="docker network create ${PREFIX}-net >/dev/null && docker volume create ${PREFIX}-vol >/dev/null && docker run -d --name ${PREFIX}-jobctr --network ${PREFIX}-net -v ${PREFIX}-vol:/data busybox:stable sleep 300 >/dev/null"
+    wait_for_log "${c}" "job done" 60 >/dev/null
+    logs="$(docker logs "${c}" 2>&1)"
+    check "prune: hook reports what it removed" grep -q "Removed 1 containers, 1 networks, 1 volumes" <<<"${logs}"
+    check "prune: job's container removed" bash -c "! docker inspect '${PREFIX}-jobctr' >/dev/null 2>&1"
+    check "prune: job's network removed" bash -c "! docker network inspect '${PREFIX}-net' >/dev/null 2>&1"
+    check "prune: job's volume removed" bash -c "! docker volume inspect '${PREFIX}-vol' >/dev/null 2>&1"
+    check "prune: container from before the job is kept" quiet docker inspect "${PREFIX}-keep"
+    check "socket mode: no unexpected errors" lacks "unexpected failure" "${logs}"
+fi
+
+# ---------------------------------------------------------------------------
+echo "== Docker-in-Docker mode (stub runner, docker:dind sidecar)"
+if [[ "${VARIANT}" == slim ]]; then
+    echo "  skip slim image has no Docker CLI"
+elif [[ ! -S /var/run/docker.sock ]]; then
+    echo "  skip /var/run/docker.sock not available"
+else
+    net="${PREFIX}-dindnet"
+    docker network create "${net}" >/dev/null
+    # Same volumes as docker-compose.dind.yml: TLS certificates and a work
+    # directory at the same path in the runner and the sidecar.
+    docker run -d --privileged --name "${PREFIX}-dind" --network "${net}" --network-alias docker \
+        -e DOCKER_TLS_CERTDIR=/certs -v "${PREFIX}-certs:/certs" -v "${PREFIX}-work:/runner-work" \
+        docker:dind >/dev/null
+    # The job writes a file in the work directory and reads it back through a
+    # bind mount in a container on the sidecar: proves the same-path setup.
+    c="${PREFIX}-dindrun"
+    start_stub "${c}" --network "${net}" -e DOCKER_MODE=dind -e DOCKER_HOST=tcp://docker:2376 \
+        -v "${PREFIX}-certs:/certs:ro" -v "${PREFIX}-work:/runner-work" -e RUNNER_WORKDIR=/runner-work \
+        -e DOCKER_PRUNE_AFTER_JOB=1 -e FAKE_JOB=1 \
+        -e FAKE_JOB_SCRIPT="echo same-path-ok > /runner-work/probe && docker run --rm -v /runner-work:/w busybox:stable cat /w/probe && docker run -d --name dind-jobctr busybox:stable sleep 300 >/dev/null && echo \"certkey: \$(stat -c '%U %a' \"\${DOCKER_CERT_PATH}/key.pem\")\""
+    wait_for_log "${c}" "job done" 120 >/dev/null
+    logs="$(docker logs "${c}" 2>&1)"
+    check "dind: daemon found over TLS" grep -q "waiting up to 60s for the Docker daemon at tcp://docker:2376 (with TLS)" <<<"${logs}"
+    check "dind: runner reports the sidecar's daemon" grep -q "using the Docker daemon .* at tcp://docker:2376" <<<"${logs}"
+    check "dind: bind mounts from the work directory reach job containers" grep -q "^same-path-ok" <<<"${logs}"
+    check "dind: prune removes the job's container" grep -q "Removed 1 containers" <<<"${logs}"
+    check "dind: job containers run on the sidecar, not the host" bash -c "! docker inspect dind-jobctr >/dev/null 2>&1"
+    check "dind: client key copied for the runner user only (mode 600)" grep -q "^certkey: runner 600" <<<"${logs}"
+    check "dind: no unexpected errors" lacks "unexpected failure" "${logs}"
+fi
+
+docker rmi -f "${STUB_IMAGE}" >/dev/null 2>&1
+
+# ---------------------------------------------------------------------------
+echo
+echo "${passed} passed, ${failed} failed"
+[[ ${failed} -eq 0 ]]

@@ -24,6 +24,7 @@ You don't need to build anything — just pull the published image.
 Use one of:
 
 - **GitHub PAT (recommended)** — classic PAT with `repo` scope (repo runner) or `admin:org` (org runner). Auto-renews on every container restart.
+- **GitHub App** — an app you own, installed on the repo or org, with repository permission **Administration: read & write** (repo runner) or organization permission **Self-hosted runners: read & write** (org runner). Not tied to a person's account; each token the container uses lasts 1 hour. See [GitHub App auth](#github-app-auth).
 - **Registration token** — one-shot, from your repo/org → **Settings → Actions → Runners → New runner**. Expires in ~1 hour.
 
 ### 2. Run it
@@ -91,7 +92,35 @@ docker pull parthsanepara/github-action-runner:1.0.0
 docker pull ghcr.io/parthsanepara/github-action-runner:1.0.0
 ```
 
-Tags follow the **image release version**, not the underlying actions/runner version. See [Releases](https://github.com/parthsanepara/github-action-runner/releases) for the mapping.
+Two variants are published:
+
+| Tag | Contents |
+|-----|----------|
+| `X.Y.Z`, `latest` | **Full** (default): everything in [Tools in the image](#tools-in-the-image), including the Docker CLI and build-essential. |
+| `X.Y.Z-slim`, `slim` | **Slim**: no Docker CLI (so no `DOCKER_MODE`) and no build-essential. Smaller and quicker to pull, for jobs that need neither. |
+
+Tags follow the **image release version**, not the underlying actions/runner version. Each [GitHub Release](https://github.com/parthsanepara/github-action-runner/releases) lists the bundled actions/runner version and the image digest; inside an image, it is in the `RUNNER_VERSION` environment variable.
+
+**Development builds:** `ghcr.io/parthsanepara/github-action-runner:edge` follows `develop` (rebuilt after CI passes on each push), and `:sha-<short>` pins one of those builds; `:edge-slim` and `:sha-<short>-slim` are the slim variant. They are for trying changes before a release; use a version tag in production.
+
+## Verifying images
+
+Released images are signed with [cosign](https://github.com/sigstore/cosign) (keyless, from the Release workflow, run on `main` or on a release tag) and carry an SBOM and SLSA provenance attestation. Signatures use cosign v3's bundle format, so verify with **cosign v3 or newer**:
+
+```bash
+cosign verify ghcr.io/parthsanepara/github-action-runner:1.0.0 \
+  --certificate-identity-regexp '^https://github.com/ParthSanepara/github-action-runner/\.github/workflows/release\.yml@refs/(heads/main|tags/v[0-9].*)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+# :edge images are signed by the Edge workflow on develop
+cosign verify ghcr.io/parthsanepara/github-action-runner:edge \
+  --certificate-identity https://github.com/ParthSanepara/github-action-runner/.github/workflows/edge.yml@refs/heads/develop \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+# SBOM (SPDX) of the amd64 image
+docker buildx imagetools inspect ghcr.io/parthsanepara/github-action-runner:1.0.0 \
+  --format '{{ json (index .SBOM "linux/amd64").SPDX }}'
+```
 
 ## Pulling from GHCR (private repos)
 
@@ -110,13 +139,139 @@ All settings are environment variables.
 | Variable | Required | Default | Notes |
 |----------|----------|---------|-------|
 | `GITHUB_PAT` | one of | — | PAT — auto-renews registration token each restart. |
+| `GITHUB_PAT_FILE` | one of | — | Path to a file holding the PAT (Docker secret). Make it readable by root only. |
+| `GITHUB_APP_ID` | one of | — | GitHub App ID (or Client ID). Needs `GITHUB_APP_PRIVATE_KEY_FILE`. See [GitHub App auth](#github-app-auth). |
+| `GITHUB_APP_PRIVATE_KEY_FILE` | with app | — | Path to the app's private key (`.pem`). Make it readable by root only. |
+| `GITHUB_APP_INSTALLATION_ID` | no | looked up | The app's installation ID on the repo/org. Looked up from `GITHUB_REPOSITORY` / `GITHUB_ORG` when not set. |
 | `RUNNER_TOKEN` | one of | — | One-shot registration token from GitHub UI. |
 | `GITHUB_REPOSITORY` | one of | — | `owner/repo` for a repo-scoped runner. |
 | `GITHUB_ORG` | one of | — | Org slug for an org-scoped runner. |
+| `GITHUB_URL` | no | `https://github.com` | Server base URL for [GitHub Enterprise Server or GHE.com](#github-enterprise-server-and-ghecom). |
+| `GITHUB_API_URL` | no | worked out | API base. Default: `https://api.github.com`, `https://api.<name>.ghe.com` for GHE.com, `<GITHUB_URL>/api/v3` for GHES. |
 | `RUNNER_NAME` | no | container hostname | Display name in GitHub Runners UI. |
 | `RUNNER_LABELS` | no | `self-hosted,linux` | Comma-separated extras, e.g. `gpu,large`. |
 | `RUNNER_GROUP` | no | — | Org runner group (org scope only). |
-| `RUNNER_WORKDIR` | no | `_work` | Job checkout directory inside the container. |
+| `RUNNER_WORKDIR` | no | `_work` | Job checkout directory inside the container. Absolute paths are created for you. |
+| `RUNNER_SUDO` | no | `1` | `1`: jobs get passwordless sudo. `0`: no sudo, and jobs cannot read the PAT or app key (see [Security](#security)). |
+| `RUNNER_EPHEMERAL` | no | `1` | `1`: one job per registration, clean state every job. `0`: persistent runner that keeps its work directory and tool caches (uv, Node, npm) between jobs. |
+| `RUNNER_DISABLE_UPDATE` | no | `0` | `1`: pass `--disableupdate`, so the runner never downloads a newer version at runtime. GitHub refuses jobs once the bundled version is too old; keep the image current. |
+| `DOCKER_MODE` | no | `none` | `socket`: jobs use the host's Docker daemon through a mounted `/var/run/docker.sock`. `dind`: jobs use a `docker:dind` sidecar at `DOCKER_HOST` (see [Docker in workflows](#docker-in-workflows)). |
+| `DOCKER_HOST` | dind | — | The sidecar's address, `tcp://host:port` (e.g. `tcp://docker:2376`). |
+| `DOCKER_CERT_PATH` | no | `/certs/client` | dind: the sidecar's client TLS certificates (a shared volume). If the directory does not exist, the connection is made without TLS. |
+| `DOCKER_WAIT_TIMEOUT` | no | `60` | dind: seconds to wait for the sidecar's daemon at start. |
+| `DOCKER_PRUNE_AFTER_JOB` | no | `0` | `1` (socket or dind mode): after each job, remove the containers, networks and volumes it created, and dangling images. Socket mode: one runner per Docker host only. dind: one runner per sidecar. |
+
+### Tools in the image
+
+From Ubuntu 24.04 LTS: `git`, `curl`, `jq`, `python3` (+ `pip`, `venv`), `build-essential` (gcc, make), `openssl`, `xz-utils`, `gnupg`, `zip`/`unzip`, `sudo`. From the vendors' stable channels: Docker CLI with the `compose` and `buildx` plugins, and GitHub CLI (`gh`). The **slim** variant has neither `build-essential` nor the Docker CLI.
+
+### GitHub App auth
+
+A GitHub App replaces the long-lived PAT tied to one person's account. The container signs a JWT with the app's private key, exchanges it for an installation token (valid 1 hour, limited to runner administration and, for a repo runner, to that one repository), and mints the registration and removal tokens with it.
+
+1. **Settings → Developer settings → GitHub Apps → New GitHub App** (under the org for org runners). No webhook or callback URL is needed.
+2. Permissions: repository **Administration: Read and write** (repo runner) or organization **Self-hosted runners: Read and write** (org runner).
+3. Generate a private key (`.pem`) and note the **App ID**.
+4. **Install App** on the repository or organization.
+
+```yaml
+services:
+  runner:
+    image: ghcr.io/parthsanepara/github-action-runner:latest
+    restart: always
+    environment:
+      GITHUB_APP_ID: "123456"
+      GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/gh_app_key
+      GITHUB_ORG: my-org
+    secrets: [gh_app_key]
+secrets:
+  gh_app_key:
+    file: ./gh_app_key.pem   # sudo chown root:root gh_app_key.pem && sudo chmod 600 gh_app_key.pem
+```
+
+### GitHub Enterprise Server and GHE.com
+
+Set `GITHUB_URL` to the server's base URL; everything else stays the same (PAT, GitHub App or `RUNNER_TOKEN`, repo or org scope):
+
+| Server | `GITHUB_URL` | API used |
+|--------|--------------|----------|
+| github.com | *(unset)* | `https://api.github.com` |
+| GHE.com (data residency) | `https://my-company.ghe.com` | `https://api.my-company.ghe.com` |
+| GitHub Enterprise Server | `https://ghes.example.com` | `https://ghes.example.com/api/v3` |
+
+Set `GITHUB_API_URL` only if the API is elsewhere. On GHES, the actions/runner version in the image (see the GitHub Release, or `RUNNER_VERSION` in the image) must be one your GHES version supports; check your GHES release notes and use an older image tag if needed.
+
+## Security
+
+The container starts as root under [tini](https://github.com/krallin/tini), mints a registration token with the PAT or GitHub App, and then runs the runner and every job as the unprivileged `runner` user with `GITHUB_PAT`, `GITHUB_PAT_FILE`, `GITHUB_APP_PRIVATE_KEY_FILE` and `RUNNER_TOKEN` removed from its environment. Credentials are passed to `curl` on stdin, never on a command line.
+
+- **`RUNNER_SUDO=1` (default):** jobs can `sudo`, which makes them root in the container, and root can read the PAT (for example from `/proc/1/environ`). Use this only where you trust every workflow that can run on the runner.
+- **`RUNNER_SUDO=0`:** jobs cannot read the PAT. Recommended for public repositories, where pull requests from forks can run code on your runner.
+- With `GITHUB_PAT_FILE` or `GITHUB_APP_PRIVATE_KEY_FILE`, keep the file on the host owned by root with mode `600`; the container warns at start if the `runner` user can read it. With `RUNNER_SUDO=1`, jobs can still read it as root.
+- A GitHub App limits what a leaked credential exposes: the private key can only act as the app (runner administration on the repos or org it is installed on), and the installation tokens the container mints expire after an hour.
+- A one-shot `RUNNER_TOKEN` stays in the entrypoint's memory for deregistration; it expires after about an hour.
+
+## Docker in workflows
+
+The image has the Docker CLI but no daemon. Jobs can use either:
+
+- **`DOCKER_MODE=socket`:** the **host's** Docker daemon through its socket (Docker-outside-of-Docker). Simple and fast; jobs share the host's images and containers.
+- **`DOCKER_MODE=dind`:** a daemon of their own in a privileged `docker:dind` sidecar. Jobs cannot see the host's containers or `docker inspect` the runner, and cleanup after each job is safe with several runners on one host (one sidecar each). See [Docker-in-Docker](#docker-in-docker-dind).
+
+In both modes `docker build`, `docker compose up`, `docker/build-push-action` and multi-arch builds with `docker/setup-qemu-action` work.
+
+### Host socket
+
+```yaml
+services:
+  runner:
+    image: ghcr.io/parthsanepara/github-action-runner:latest
+    restart: always
+    stop_grace_period: 2m
+    network_mode: host                 # jobs reach `docker compose` stacks on 127.0.0.1
+    environment:
+      GITHUB_REPOSITORY: owner/repo
+      GITHUB_PAT_FILE: /run/secrets/gh_pat
+      RUNNER_LABELS: self-hosted,linux,docker
+      RUNNER_WORKDIR: /runner-work     # same path on the host, see below
+      DOCKER_MODE: socket
+      DOCKER_PRUNE_AFTER_JOB: "1"      # one runner per host
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /runner-work:/runner-work
+    secrets: [gh_pat]
+secrets:
+  gh_pat:
+    file: ./gh_pat.txt                 # sudo chown root:root gh_pat.txt && sudo chmod 600 gh_pat.txt
+```
+
+- **Same-path work directory.** The host's daemon resolves bind mounts (`docker run -v ./config:/config`, relative paths in `docker compose`) on the **host**. Mount the work directory at the same path on both sides (`-v /runner-work:/runner-work` with `RUNNER_WORKDIR=/runner-work`); otherwise containers silently get empty directories.
+- **Host networking.** Containers a job starts run next to the runner, not inside it. With `network_mode: host`, ports they publish are reachable from the job on `127.0.0.1`.
+- **Socket permissions.** The socket's group ID differs between hosts; the entrypoint reads it at start and adds the `runner` user to a matching group.
+- **Cleanup.** With `DOCKER_PRUNE_AFTER_JOB=1`, the containers, networks and volumes a job created are removed after it, and dangling images are pruned. What existed before the job is left alone. With several runners on one host, one runner's cleanup can remove what another runner's job just created, so use it with one runner per Docker host.
+- **Security.** Access to the Docker socket is root on the host. A job can start a privileged container, mount the host filesystem, or `docker inspect` the runner container and read its environment, including `GITHUB_PAT`. `RUNNER_SUDO=0` does not help here. Use socket mode only for workflows you trust, never for public repositories that run fork PRs.
+
+### Docker-in-Docker (dind)
+
+[`docker-compose.dind.yml`](./docker-compose.dind.yml) adds a `docker:dind` sidecar to the runner:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dind.yml up -d
+```
+
+- **TLS.** The sidecar creates TLS certificates in a shared volume (`DOCKER_TLS_CERTDIR=/certs`). The entrypoint waits for them and for the daemon (`DOCKER_WAIT_TIMEOUT`), copies the client key so that only the `runner` user can read it, and sets `DOCKER_HOST`, `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH` for jobs.
+- **Same-path work directory.** The sidecar resolves bind mounts, so the work directory is a volume mounted at `/runner-work` in both containers (`RUNNER_WORKDIR=/runner-work`, set by the override).
+- **Networking.** Containers a job starts run inside the sidecar. Ports they publish are reachable from the job at `docker:<port>`, not `127.0.0.1`.
+- **Cleanup.** The override turns on `DOCKER_PRUNE_AFTER_JOB`. The daemon belongs to one runner, so this is safe. Images stay cached in the `dind-data` volume.
+- **Several runners.** `--scale runner=N` would share one sidecar. For a daemon per runner, start one compose project per runner: `docker compose -p runner-1 -f docker-compose.yml -f docker-compose.dind.yml up -d`, then `-p runner-2`, and so on.
+- **Security.** The sidecar is privileged, and a job that controls its daemon can start privileged containers in it, which can get root on the host. dind keeps jobs away from the host's daemon and from the runner container's environment (and so from `GITHUB_PAT` via `docker inspect`), but it is **not a security boundary**: trusted workflows only.
+
+## Shutdown
+
+On `docker stop` / `docker compose down`:
+
+- **Idle runner:** stops at once and deregisters from GitHub (with a PAT, a fresh removal token is requested, so this works however long the runner was idle).
+- **Job in progress:** the job is allowed to finish, then the runner deregisters. Docker kills the container after its stop timeout: the compose file sets `stop_grace_period: 2m`; with `docker run`, pass `--stop-timeout <seconds>`.
 
 ## Scaling
 
@@ -146,6 +301,7 @@ Only needed if you're modifying the image.
 
 ```bash
 docker build -t github-action-runner .
+docker build --build-arg VARIANT=slim -t github-action-runner:slim .   # slim variant
 ```
 
 Multi-arch build:
@@ -159,20 +315,55 @@ See [DEPLOYMENT.md](./DEPLOYMENT.md) for the full local-dev workflow and [`.env.
 
 ## Releasing
 
-Releases are cut via the **Release** workflow (`.github/workflows/release.yml`) — go to **Actions → Release → Run workflow**, supply a semver version, and it publishes to both registries.
+Releases are cut from `main` only. Merge `develop` into `main` with a PR, then either:
+
+- **push a tag** on `main`: `git checkout main && git pull && git tag v1.2.0 && git push origin v1.2.0`. The version comes from the tag; both registries, both platforms and both variants; `:latest` and `:slim` move only for a final release, never for a pre-release (`v1.2.0-rc1`). A tag on a commit that is not on `main` fails the run; or
+- go to **Actions → Release → Run workflow**, choose `main` and supply a semver version (this also lets you pick registries, platforms and `:latest`).
+
+The workflow:
+
+1. scans the image with Trivy, and fails on fixable CRITICAL/HIGH vulnerabilities in OS packages (vulnerabilities in libraries bundled with actions/runner are reported in the run summary; only a runner bump fixes them),
+2. builds and pushes `linux/amd64` + `linux/arm64` of both variants (`X.Y.Z`/`latest` and `X.Y.Z-slim`/`slim`) to both registries with SBOM and provenance attestations,
+3. signs the images with cosign,
+4. syncs this README to Docker Hub,
+5. creates the GitHub Release (and the `v<version>` tag, when run by hand),
+6. opens a PR that merges `main` back into `develop`, so release-time changes and hotfixes are not lost. Merge it with a merge commit.
+
+Run by hand, it refuses any branch other than `main`, except with **dry run** checked: that builds and scans on any branch and publishes nothing.
+
+### Keeping dependencies current
+
+- **actions/runner:** the *Runner bump* workflow checks weekly (Mondays) for a new release and opens a PR against `develop` that updates `RUNNER_VERSION` and both checksums (cross-checked against the release notes).
+- **Base image and actions:** Dependabot opens weekly PRs against `develop` for the pinned `ubuntu:24.04` digest and the SHA-pinned actions (grouped into one PR).
 
 ## Contributing
 
 Contributions are welcome! A few ground rules:
 
+**Branches**
+
+| Branch | Purpose |
+|--------|---------|
+| `main` | Released code only. Every release is cut from `main`. |
+| `develop` | Integration branch. All feature and fix PRs target `develop`. |
+| `fix/…`, `feat/…`, `docs/…` | Your work, branched from `develop`. |
+| `hotfix/…` | Urgent fix for a release, branched from `main`. |
+
+When `develop` is stable, it is merged into `main` with a PR, and a release is cut from `main` (see [Releasing](#releasing)).
+
+**Hotfixes:** branch `hotfix/…` from `main`, open the PR against `main`, release from `main` (e.g. `v1.2.1`), then merge the back-merge PR the Release workflow opens, so the fix reaches `develop`.
+
 1. **Open an issue first** for anything non-trivial (new feature, behavior change, base-image bump) — saves rework if the approach needs discussion.
-2. **One change per PR.** Keep diffs focused; refactors belong in their own PR.
-3. **Local sanity check** before pushing:
+2. **Branch from `develop` and open the PR against `develop`.** Keep diffs focused; refactors belong in their own PR. CI (lint, amd64 + arm64 build, smoke tests) must pass.
+3. **Local sanity check** before pushing — the same checks CI runs:
    ```bash
-   docker build -t github-action-runner:dev .
-   shellcheck entrypoint.sh
+   shellcheck entrypoint.sh docker-job-hook.sh tests/smoke.sh tests/stub/*.sh   # v0.12.0 in CI
+   docker build -t github-action-runner:ci .
+   tests/smoke.sh github-action-runner:ci
+   # slim variant (CI tests both)
+   docker build --build-arg VARIANT=slim -t github-action-runner:ci-slim . && tests/smoke.sh github-action-runner:ci-slim
    ```
 4. **Update docs** when changing user-visible behavior — `README.md`, `DEPLOYMENT.md`, and `.env.example` should stay in sync.
-5. **Bumping the actions/runner version?** Update `RUNNER_VERSION` *and* both `RUNNER_SHA256_AMD64` / `RUNNER_SHA256_ARM64` in `Dockerfile`. See the bottom of [CLAUDE.md](./CLAUDE.md) for the one-liner.
+5. **Bumping the actions/runner version?** Update `RUNNER_VERSION` *and* both `RUNNER_SHA256_AMD64` / `RUNNER_SHA256_ARM64` in `Dockerfile`. See [Updating the runner version](./DEPLOYMENT.md#updating-the-runner-version) for a one-liner that prints both checksums.
 
 For bug reports, please include: image tag, `docker version`, host OS, and the full `docker logs` output (redact tokens).

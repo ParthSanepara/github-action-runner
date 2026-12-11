@@ -2,3 +2,5 @@
 .env.local
 *.log
 .DS_Store
+gh_pat.txt
+*.pem
