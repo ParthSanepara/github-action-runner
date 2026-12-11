@@ -177,18 +177,29 @@ See [DEPLOYMENT.md](./DEPLOYMENT.md) for the full local-dev workflow and [`.env.
 
 ## Releasing
 
-Releases are cut via the **Release** workflow (`.github/workflows/release.yml`) — go to **Actions → Release → Run workflow**, supply a semver version, and it publishes to both registries.
+Releases are cut from `main` only: merge `develop` into `main` with a PR, then go to **Actions → Release → Run workflow**, choose `main`, supply a semver version, and it publishes to both registries and syncs this README to Docker Hub. The workflow refuses to run from any other branch.
 
 ## Contributing
 
 Contributions are welcome! A few ground rules:
 
+**Branches**
+
+| Branch | Purpose |
+|--------|---------|
+| `main` | Released code only. Every release is cut from `main`. |
+| `develop` | Integration branch. All feature and fix PRs target `develop`. |
+| `fix/…`, `feat/…`, `docs/…` | Your work, branched from `develop`. |
+
+When `develop` is stable, it is merged into `main` with a PR, and the **Release** workflow is run on `main`.
+
 1. **Open an issue first** for anything non-trivial (new feature, behavior change, base-image bump) — saves rework if the approach needs discussion.
-2. **One change per PR.** Keep diffs focused; refactors belong in their own PR.
-3. **Local sanity check** before pushing:
+2. **Branch from `develop` and open the PR against `develop`.** Keep diffs focused; refactors belong in their own PR. CI (lint, amd64 + arm64 build, smoke tests) must pass.
+3. **Local sanity check** before pushing — the same checks CI runs:
    ```bash
-   docker build -t github-action-runner:dev .
-   shellcheck entrypoint.sh
+   shellcheck entrypoint.sh tests/smoke.sh tests/stub/*.sh
+   docker build -t github-action-runner:ci .
+   tests/smoke.sh github-action-runner:ci
    ```
 4. **Update docs** when changing user-visible behavior — `README.md`, `DEPLOYMENT.md`, and `.env.example` should stay in sync.
 5. **Bumping the actions/runner version?** Update `RUNNER_VERSION` *and* both `RUNNER_SHA256_AMD64` / `RUNNER_SHA256_ARM64` in `Dockerfile`. See [Updating the runner version](./DEPLOYMENT.md#updating-the-runner-version) for a one-liner that prints both checksums.

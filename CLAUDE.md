@@ -32,12 +32,17 @@ docker compose up -d --scale runner=4
 # Rebuild after Dockerfile/entrypoint changes
 docker compose build --no-cache && docker compose up -d
 
-# Lint the entrypoint
-shellcheck entrypoint.sh
+# Lint + smoke tests (what CI runs; no GitHub credentials needed)
+shellcheck entrypoint.sh tests/smoke.sh tests/stub/*.sh
+docker build -t github-action-runner:ci . && tests/smoke.sh github-action-runner:ci
 
 # Quick build sanity check without compose
 docker build --build-arg RUNNER_VERSION=2.334.0 -t github-action-runner .
 ```
+
+## Branches
+
+Gitflow-style: feature branches → PR into `develop` → when stable, PR `develop` into `main` → run the Release workflow on `main` (it refuses other branches). Never commit to `main` directly.
 
 ## Gotchas
 
@@ -47,4 +52,5 @@ docker build --build-arg RUNNER_VERSION=2.334.0 -t github-action-runner .
 - **Architecture**: `TARGETARCH` is Docker's naming (`amd64`, `arm64`), set by buildx. The Dockerfile maps it to the actions/runner naming (`x64`, `arm64`) and the matching `RUNNER_SHA256_*`. Adding an arch means adding a case and a checksum.
 - **Root entrypoint, non-root runner**: the entrypoint must stay root (it protects the PAT and manages sudo); everything the runner runs goes through `as_runner`. The runner runs as `runner` (uid 1001 — Ubuntu 24.04 already has `ubuntu` at 1000). `RUNNER_ALLOW_RUNASROOT=0` is set deliberately — `config.sh` refuses to run as root without it.
 - **Secrets**: never put a token on a command line (`/proc/<pid>/cmdline` is world-readable) or in an exported variable; `curl` gets the `Authorization` header on stdin. New secret env vars must be added to the `env -u` list in `as_runner`.
+- **Smoke tests**: `tests/smoke.sh` checks exact log messages from `entrypoint.sh`; change both together. Lifecycle tests use `tests/stub/` stand-ins for `config.sh` / `run.sh`.
 - **Build context**: `.dockerignore` keeps `.env` and `*.txt` (secret files) out of the build context. Don't `COPY . .`.
