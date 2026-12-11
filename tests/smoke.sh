@@ -76,10 +76,12 @@ echo "== Image"
 run_in() { docker run --rm --entrypoint "" "$@"; }
 check "runner user exists, not root" \
     test "$(run_in "${IMAGE}" id -u runner)" != "0"
+# shellcheck disable=SC2016  # expands inside the container
 check "entrypoint is root-owned and not writable by runner" \
     run_in -u runner "${IMAGE}" sh -c '[ "$(stat -c %U /usr/local/bin/entrypoint.sh)" = root ] && [ ! -w /usr/local/bin/entrypoint.sh ]'
 check "no sudoers entry baked into the image" \
     run_in "${IMAGE}" sh -c '[ ! -e /etc/sudoers.d/runner ]'
+# shellcheck disable=SC2016  # expands inside the container
 check "apt lists cleaned" \
     run_in "${IMAGE}" sh -c '[ -z "$(ls -A /var/lib/apt/lists | grep -v -e ^partial$ -e ^lock$)" ]'
 expected_version="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${IMAGE}" | sed -n 's/^RUNNER_VERSION=//p')"
