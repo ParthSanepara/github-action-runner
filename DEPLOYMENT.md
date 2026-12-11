@@ -89,10 +89,20 @@ Edit `Dockerfile`:
 
 ```dockerfile
 ARG RUNNER_VERSION=2.334.0
-ARG RUNNER_SHA256=<new-sha-from-release-page>
+ARG RUNNER_SHA256_AMD64=<sha256 of actions-runner-linux-x64-<version>.tar.gz>
+ARG RUNNER_SHA256_ARM64=<sha256 of actions-runner-linux-arm64-<version>.tar.gz>
 ```
 
-Get the new SHA from https://github.com/actions/runner/releases, then rebuild:
+Both checksums are listed on https://github.com/actions/runner/releases, or compute them:
+
+```bash
+V=2.334.0; for a in x64 arm64; do
+  printf '%s  ' "$a"
+  curl -fsSL "https://github.com/actions/runner/releases/download/v$V/actions-runner-linux-$a-$V.tar.gz" | sha256sum
+done
+```
+
+Check the release notes for new system dependencies, then rebuild:
 
 ```bash
 docker compose up -d --build
@@ -102,8 +112,11 @@ docker compose up -d --build
 
 | Symptom | Fix |
 |---------|-----|
-| `Set either GITHUB_PAT (recommended) or RUNNER_TOKEN` | `.env` is missing or both vars are blank |
-| `Failed to obtain registration token` | PAT lacks scope, expired, or repo path is wrong |
+| `Set either GITHUB_PAT (recommended), GITHUB_PAT_FILE or RUNNER_TOKEN` | `.env` is missing or all of them are blank |
+| `GitHub refused the registration-token request: HTTP 401` | PAT is invalid, expired or revoked |
+| `... HTTP 403` | PAT lacks scope (`repo` / `admin:org`), or is not SSO-authorized for the org |
+| `... HTTP 404` | `GITHUB_REPOSITORY` / `GITHUB_ORG` is wrong, or the PAT cannot administer it |
+| Container restarts about once a minute | A permanent auth error: the entrypoint waits 60s before exiting so `restart: always` does not hammer the GitHub API. Check `docker compose logs runner` |
 | Runner registers then disappears immediately | Expected with `--ephemeral` after a job finishes; container will restart and re-register |
 | `unauthorized` from GitHub API | Regenerate PAT, make sure it has `repo` (or `admin:org`) |
 | Runner doesn't appear in GitHub UI | Check `docker compose logs runner` for errors; confirm `GITHUB_REPOSITORY` matches `owner/repo` exactly |
@@ -115,4 +128,4 @@ docker compose down --rmi local --volumes
 rm .env
 ```
 
-Also remove the runner from **GitHub → Settings → Actions → Runners** (the entrypoint deregisters on graceful shutdown, but stale entries can appear after force kills).
+The entrypoint deregisters the runner on graceful shutdown. After a force kill (`docker kill`, host crash) it stays listed as offline in **GitHub → Settings → Actions → Runners**; GitHub removes offline ephemeral runners after a day, or remove it there by hand.

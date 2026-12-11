@@ -91,7 +91,7 @@ docker pull parthsanepara/github-action-runner:1.0.0
 docker pull ghcr.io/parthsanepara/github-action-runner:1.0.0
 ```
 
-Tags follow the **image release version**, not the underlying actions/runner version. See [Releases](https://github.com/parthsanepara/github-action-runner/releases) for the mapping.
+Tags follow the **image release version**, not the underlying actions/runner version. The bundled runner version is in the image's `RUNNER_VERSION` environment variable (`docker inspect`), and in the summary of each Release workflow run.
 
 ## Pulling from GHCR (private repos)
 
@@ -110,13 +110,31 @@ All settings are environment variables.
 | Variable | Required | Default | Notes |
 |----------|----------|---------|-------|
 | `GITHUB_PAT` | one of | — | PAT — auto-renews registration token each restart. |
+| `GITHUB_PAT_FILE` | one of | — | Path to a file holding the PAT (Docker secret). Make it readable by root only. |
 | `RUNNER_TOKEN` | one of | — | One-shot registration token from GitHub UI. |
 | `GITHUB_REPOSITORY` | one of | — | `owner/repo` for a repo-scoped runner. |
 | `GITHUB_ORG` | one of | — | Org slug for an org-scoped runner. |
 | `RUNNER_NAME` | no | container hostname | Display name in GitHub Runners UI. |
 | `RUNNER_LABELS` | no | `self-hosted,linux` | Comma-separated extras, e.g. `gpu,large`. |
 | `RUNNER_GROUP` | no | — | Org runner group (org scope only). |
-| `RUNNER_WORKDIR` | no | `_work` | Job checkout directory inside the container. |
+| `RUNNER_WORKDIR` | no | `_work` | Job checkout directory inside the container. Absolute paths are created for you. |
+| `RUNNER_SUDO` | no | `1` | `1`: jobs get passwordless sudo. `0`: no sudo, and jobs cannot read the PAT (see [Security](#security)). |
+
+## Security
+
+The container starts as root under [tini](https://github.com/krallin/tini), mints a registration token with the PAT, and then runs the runner and every job as the unprivileged `runner` user with `GITHUB_PAT`, `GITHUB_PAT_FILE` and `RUNNER_TOKEN` removed from its environment. The PAT is passed to `curl` on stdin, never on a command line.
+
+- **`RUNNER_SUDO=1` (default):** jobs can `sudo`, which makes them root in the container, and root can read the PAT (for example from `/proc/1/environ`). Use this only where you trust every workflow that can run on the runner.
+- **`RUNNER_SUDO=0`:** jobs cannot read the PAT. Recommended for public repositories, where pull requests from forks can run code on your runner.
+- With `GITHUB_PAT_FILE`, keep the file on the host owned by root with mode `600`; the container warns at start if the `runner` user can read it.
+- A one-shot `RUNNER_TOKEN` stays in the entrypoint's memory for deregistration; it expires after about an hour.
+
+## Shutdown
+
+On `docker stop` / `docker compose down`:
+
+- **Idle runner:** stops at once and deregisters from GitHub (with a PAT, a fresh removal token is requested, so this works however long the runner was idle).
+- **Job in progress:** the job is allowed to finish, then the runner deregisters. Docker kills the container after its stop timeout: the compose file sets `stop_grace_period: 2m`; with `docker run`, pass `--stop-timeout <seconds>`.
 
 ## Scaling
 
@@ -173,6 +191,6 @@ Contributions are welcome! A few ground rules:
    shellcheck entrypoint.sh
    ```
 4. **Update docs** when changing user-visible behavior — `README.md`, `DEPLOYMENT.md`, and `.env.example` should stay in sync.
-5. **Bumping the actions/runner version?** Update `RUNNER_VERSION` *and* both `RUNNER_SHA256_AMD64` / `RUNNER_SHA256_ARM64` in `Dockerfile`. See the bottom of [CLAUDE.md](./CLAUDE.md) for the one-liner.
+5. **Bumping the actions/runner version?** Update `RUNNER_VERSION` *and* both `RUNNER_SHA256_AMD64` / `RUNNER_SHA256_ARM64` in `Dockerfile`. See [Updating the runner version](./DEPLOYMENT.md#updating-the-runner-version) for a one-liner that prints both checksums.
 
 For bug reports, please include: image tag, `docker version`, host OS, and the full `docker logs` output (redact tokens).

@@ -12,7 +12,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
     RUNNER_ALLOW_RUNASROOT=0 \
     RUNNER_VERSION=${RUNNER_VERSION}
 
-# Base tools the runner and most workflows need.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+# Base tools the runner and most workflows need. libicu74 is installed here
+# explicitly (Ubuntu 24.04's ICU) rather than relying on installdependencies.sh
+# to pick the right version.
+# hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
@@ -21,14 +26,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libicu74 \
         sudo \
         tar \
+        tini \
         unzip \
         zip \
     && rm -rf /var/lib/apt/lists/*
 
-# Non-root user the runner executes as.
-RUN useradd -m -s /bin/bash runner \
-    && usermod -aG sudo runner \
-    && echo "runner ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/runner
+# Non-root user the runner executes as. Passwordless sudo is granted (or not)
+# at container start by entrypoint.sh, according to RUNNER_SUDO.
+RUN useradd -m -s /bin/bash runner
 
 # Install the GitHub Actions runner.
 # Map Docker's TARGETARCH (amd64/arm64) → actions/runner naming (x64/arm64)
@@ -45,10 +50,14 @@ RUN case "${TARGETARCH}" in \
     && tar xzf runner.tar.gz \
     && rm runner.tar.gz \
     && ./bin/installdependencies.sh \
+    && rm -rf /var/lib/apt/lists/* \
     && chown -R runner:runner /home/runner
 
-COPY --chown=runner:runner entrypoint.sh /home/runner/entrypoint.sh
-RUN chmod +x /home/runner/entrypoint.sh
+# The entrypoint starts as root so the PAT stays out of reach of the runner
+# user (see entrypoint.sh); it is root-owned so jobs cannot modify it.
+# The runner itself (config.sh, run.sh, jobs) runs as `runner`.
+COPY --chmod=0755 entrypoint.sh /usr/local/bin/entrypoint.sh
 
-USER runner
-ENTRYPOINT ["/home/runner/entrypoint.sh"]
+# tini is PID 1: it reaps zombie processes left by jobs and forwards signals.
+# -s keeps it working as a subreaper when started with `docker run --init`.
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/usr/local/bin/entrypoint.sh"]
