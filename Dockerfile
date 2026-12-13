@@ -10,11 +10,19 @@ ARG RUNNER_SHA256_AMD64=f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcb
 # another platform, which must fail instead (#20).
 ARG TARGETARCH
 
+# Environment as on GitHub-hosted runners (#38): a UTF-8 locale, ImageOS (read
+# by setup-* actions), the tool cache at /opt/hostedtoolcache (setup-ruby's
+# prebuilt Rubies embed that path; the directory is created, owned by runner,
+# with the user below), and ~/.local/bin on PATH (pipx, pip --user).
 ENV DEBIAN_FRONTEND=noninteractive \
     RUNNER_ALLOW_RUNASROOT=0 \
     RUNNER_VERSION=${RUNNER_VERSION} \
     LANG=C.UTF-8 \
-    ACCEPT_EULA=Y
+    ACCEPT_EULA=Y \
+    ImageOS=ubuntu24 \
+    AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache \
+    RUNNER_TOOL_CACHE=/opt/hostedtoolcache \
+    PATH=/home/runner/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -93,7 +101,8 @@ RUN --mount=type=bind,source=images,target=/imagegeneration \
 
 # Non-root user the runner executes as. Passwordless sudo is granted (or not)
 # at container start by entrypoint.sh, according to RUNNER_SUDO.
-RUN useradd -m -s /bin/bash runner
+RUN useradd -m -s /bin/bash runner \
+    && install -d -o runner -g runner -m 0775 /opt/hostedtoolcache
 
 # Install the GitHub Actions runner (x64). Any other TARGETARCH fails the
 # build: the image is amd64 only.
@@ -128,5 +137,10 @@ RUN ln -s docker-job-hook.sh /usr/local/bin/docker-job-started.sh \
 # and between ephemeral jobs (container restart) it is briefly absent.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD pgrep -x Runner.Listener >/dev/null || exit 1
+
+# The image's release version, as on hosted runners (set by the release and
+# edge workflows; last, so a new version doesn't rebuild any layer).
+ARG IMAGE_VERSION=dev
+ENV ImageVersion=${IMAGE_VERSION}
 
 ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/usr/local/bin/entrypoint.sh"]

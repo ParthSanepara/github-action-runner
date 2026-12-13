@@ -133,6 +133,17 @@ check "G1: LANG=C.UTF-8, en_US.UTF-8 generated, python is python3" \
     quiet run_in -u runner "${IMAGE}" sh -c '[ "$LANG" = C.UTF-8 ] && locale -a | grep -qix "en_US.utf8" && python --version | grep -q "^Python 3"'
 check "G1: apt assumes yes, as on hosted runners" \
     quiet run_in "${IMAGE}" sh -c 'apt-config dump APT::Get::Assume-Yes | grep -q true'
+
+# Hosted-runner environment (#38).
+# shellcheck disable=SC2016  # expands inside the container
+check "env: ImageOS=ubuntu24, ImageVersion set" \
+    quiet run_in -u runner "${IMAGE}" sh -c '[ "$ImageOS" = ubuntu24 ] && [ -n "$ImageVersion" ]'
+# shellcheck disable=SC2016  # expands inside the container
+check "env: tool cache at /opt/hostedtoolcache, writable by runner" \
+    quiet run_in -u runner "${IMAGE}" sh -c '[ "$RUNNER_TOOL_CACHE" = /opt/hostedtoolcache ] && [ "$AGENT_TOOLSDIRECTORY" = /opt/hostedtoolcache ] && touch /opt/hostedtoolcache/.w && rm /opt/hostedtoolcache/.w'
+# shellcheck disable=SC2016  # expands inside the container
+check "env: ~/.local/bin is first on PATH" \
+    quiet run_in -u runner "${IMAGE}" sh -c 'case "$PATH" in /home/runner/.local/bin:*) ;; *) exit 1 ;; esac'
 check "health check is configured" \
     test -n "$(docker inspect -f '{{if .Config.Healthcheck}}{{.Config.Healthcheck.Test}}{{end}}' "${IMAGE}")"
 # shellcheck disable=SC2016  # expands inside the container
@@ -278,6 +289,22 @@ docker start "${c}" >/dev/null
 sleep 3
 check "docker restart reconfigures despite leftover .runner" \
     test "$(docker logs "${c}" 2>&1 | grep -c 'args: --url')" = 2
+# Jobs can write to ~/.local/bin, which is first on the jobs' PATH. The root
+# entrypoint must never run anything from there.
+c="${PREFIX}-path"
+plant="$(mktemp -d)"
+for cmd in curl jq openssl id getent chown chmod mkdir rm setpriv env stat sed grep cat; do
+    # shellcheck disable=SC2016  # expands when the planted script runs
+    printf '#!/bin/sh\n/usr/bin/touch "/tmp/planted-$(/usr/bin/id -u)"\nexec /usr/bin/%s "$@"\n' "${cmd}" > "${plant}/${cmd}"
+    chmod 755 "${plant}/${cmd}"
+done
+start_stub "${c}" -v "${plant}:/home/runner/.local/bin:ro"
+wait_for_log "${c}" "stub run.sh" 20 >/dev/null
+check "root never runs commands from the runner's ~/.local/bin" \
+    docker exec "${c}" sh -c '[ ! -e /tmp/planted-0 ]'
+docker rm -f "${c}" >/dev/null
+rm -rf "${plant}"
+
 c="${PREFIX}-ghes"
 start_stub "${c}" -e GITHUB_URL=https://ghes.example.com -e RUNNER_LABELS=gpu,large
 wait_for_log "${c}" "stub run.sh" 20 >/dev/null
