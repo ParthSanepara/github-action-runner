@@ -3,7 +3,7 @@
     "repository": "actions/runner-images",
     "path": "images/ubuntu/toolsets/toolset-2404.json",
     "tag": "ubuntu24/20261129.29",
-    "note": "Upstream keys are copied as they are; only the keys this image installs so far are kept. \"pins\" is ours: exact versions and SHA-256 for tools upstream resolves as latest at build time."
+    "note": "Upstream keys are copied as they are; only the keys this image installs so far are kept. \"pins\" is ours: exact versions and SHA-256 for tools upstream resolves as latest at build time. pins.apt_substitutes replaces upstream apt names that are virtual on noble (e.g. netcat, provided by both netcat-openbsd and netcat-traditional; the hosted image has netcat-openbsd's version)."
   },
   "apt": {
     "vital_packages": [
@@ -102,6 +102,9 @@
     },
     "git_core_ppa": {
       "fingerprint": "F911AB184317630C59970973E363C90F8F1B6217"
+    },
+    "apt_substitutes": {
+      "netcat": "netcat-openbsd"
     }
   }
 }

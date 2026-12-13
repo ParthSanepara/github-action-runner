@@ -114,7 +114,8 @@ check "tools: gcc, make" \
 
 # Golden image group G1 (images/toolset.json, #38).
 toolset="${HERE}/../images/toolset.json"
-read -r -a apt_pkgs <<<"$(jq -r '.apt.vital_packages[], .apt.common_packages[], .apt.cmd_packages[]' "${toolset}" | tr '\n' ' ')"
+# shellcheck disable=SC2016  # jq variables, not shell
+read -r -a apt_pkgs <<<"$(jq -r '(.pins.apt_substitutes // {}) as $sub | (.apt.vital_packages[], .apt.common_packages[], .apt.cmd_packages[]) | $sub[.] // .' "${toolset}" | tr '\n' ' ')"
 check "G1: all ${#apt_pkgs[@]} apt packages of the hosted image are installed" \
     quiet run_in "${IMAGE}" dpkg-query -W "${apt_pkgs[@]}"
 lfs_v="$(jq -r .pins.git_lfs.version "${toolset}")"
