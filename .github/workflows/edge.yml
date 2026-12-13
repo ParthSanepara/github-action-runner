@@ -1,9 +1,10 @@
 name: Edge image
 
-# Publishes ghcr.io/parthsanepara/github-action-runner:edge (and :sha-<short>),
-# plus :edge-slim and :sha-<short>-slim for the slim variant,
-# from develop, so changes can be tried before a release. Runs only after CI
-# passed on a push to develop. Never touches :latest or the version tags.
+# Publishes ghcr.io/parthsanepara/github-action-runner:ubuntu-24.04-edge
+# (+ :edge, a deprecated alias) and :sha-<short>, plus :edge-slim and
+# :sha-<short>-slim for the slim variant, from develop, so changes can be tried
+# before a release. Runs only after CI passed on a push to develop. Never
+# touches :ubuntu-24.04, :latest or the version tags.
 on:
   workflow_run:
     workflows: [CI]
@@ -28,7 +29,7 @@ jobs:
       matrix:
         variant: [full, slim]
     name: edge (${{ matrix.variant }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write   # push to ghcr.io
@@ -46,6 +47,8 @@ jobs:
         run: |
           {
             echo "tags<<EOF"
+            # full: :ubuntu-24.04-edge (+ :edge, deprecated alias); slim: :edge-slim
+            if [[ -z "${SUFFIX}" ]]; then echo "${IMAGE}:ubuntu-24.04-edge"; fi
             echo "${IMAGE}:edge${SUFFIX}"
             echo "${IMAGE}:sha-${HEAD_SHA:0:7}${SUFFIX}"
             echo "EOF"
