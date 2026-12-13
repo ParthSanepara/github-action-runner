@@ -104,18 +104,15 @@ docker pull parthsanepara/github-action-runner:1.0.0
 docker pull ghcr.io/parthsanepara/github-action-runner:1.0.0
 ```
 
-Two variants are published:
+One image is published, the **ubuntu-24.04 golden image**, tagged `X.Y.Z` and `ubuntu-24.04`. It has everything in [Tools in the image](#tools-in-the-image), including the Docker CLI and build-essential.
 
-| Tag | Contents |
-|-----|----------|
-| `X.Y.Z`, `ubuntu-24.04` | **Full** (default), the ubuntu-24.04 golden image: everything in [Tools in the image](#tools-in-the-image), including the Docker CLI and build-essential. |
-| `X.Y.Z-slim`, `slim` | **Slim**: no Docker CLI (so no `DOCKER_MODE`) and no build-essential. Smaller and quicker to pull, for jobs that need neither. |
+The slim variant was removed ([#38](https://github.com/ParthSanepara/github-action-runner/issues/38)): no new `-slim` tags are published, and existing ones stay as they are.
 
 `latest` still points to the same image as `ubuntu-24.04` but is deprecated and will stop being updated in a later release; switch to `ubuntu-24.04`.
 
 Tags follow the **image release version**, not the underlying actions/runner version. Each [GitHub Release](https://github.com/parthsanepara/github-action-runner/releases) lists the bundled actions/runner version and the image digest; inside an image, it is in the `RUNNER_VERSION` environment variable.
 
-**Development builds:** `ghcr.io/parthsanepara/github-action-runner:ubuntu-24.04-edge` follows `develop` (rebuilt after CI passes on each push; `:edge` is a deprecated alias), and `:sha-<short>` pins one of those builds; `:edge-slim` and `:sha-<short>-slim` are the slim variant. They are for trying changes before a release; use a version tag in production.
+**Development builds:** `ghcr.io/parthsanepara/github-action-runner:ubuntu-24.04-edge` follows `develop` (rebuilt after CI passes on each push; `:edge` is a deprecated alias), and `:sha-<short>` pins one of those builds. They are for trying changes before a release; use a version tag in production.
 
 ## Verifying images
 
@@ -177,7 +174,7 @@ All settings are environment variables.
 
 ### Tools in the image
 
-From Ubuntu 24.04 LTS: `git`, `curl`, `jq`, `python3` (+ `pip`, `venv`), `build-essential` (gcc, make), `openssl`, `xz-utils`, `gnupg`, `zip`/`unzip`, `sudo`. From the vendors' stable channels: Docker CLI with the `compose` and `buildx` plugins, and GitHub CLI (`gh`). The **slim** variant has neither `build-essential` nor the Docker CLI.
+From Ubuntu 24.04 LTS: `git`, `curl`, `jq`, `python3` (+ `pip`, `venv`), `build-essential` (gcc, make), `openssl`, `xz-utils`, `gnupg`, `zip`/`unzip`, `sudo`. From the vendors' stable channels: Docker CLI with the `compose` and `buildx` plugins, and GitHub CLI (`gh`).
 
 ### GitHub App auth
 
@@ -315,7 +312,6 @@ Only needed if you're modifying the image.
 
 ```bash
 docker build -t github-action-runner .
-docker build --build-arg VARIANT=slim -t github-action-runner:slim .   # slim variant
 ```
 
 On an arm64 machine (e.g. Apple silicon), build the amd64 image explicitly:
@@ -330,13 +326,13 @@ See [DEPLOYMENT.md](./DEPLOYMENT.md) for the full local-dev workflow and [`.env.
 
 Releases are cut from `main` only. Merge `develop` into `main` with a PR, then either:
 
-- **push a tag** on `main`: `git checkout main && git pull && git tag v1.2.0 && git push origin v1.2.0`. The version comes from the tag; both registries, `linux/amd64`, both variants; `:ubuntu-24.04` (+ the deprecated `:latest`) and `:slim` move only for a final release, never for a pre-release (`v1.2.0-rc1`). A tag on a commit that is not on `main` fails the run; or
+- **push a tag** on `main`: `git checkout main && git pull && git tag v1.2.0 && git push origin v1.2.0`. The version comes from the tag; both registries, `linux/amd64`; `:ubuntu-24.04` (+ the deprecated `:latest`) moves only for a final release, never for a pre-release (`v1.2.0-rc1`). A tag on a commit that is not on `main` fails the run; or
 - go to **Actions → Release → Run workflow**, choose `main` and supply a semver version (this also lets you pick registries and whether `:ubuntu-24.04` moves).
 
 The workflow:
 
 1. scans the image with Trivy, and fails on fixable CRITICAL/HIGH vulnerabilities in OS packages (vulnerabilities in libraries bundled with actions/runner are reported in the run summary; only a runner bump fixes them),
-2. builds and pushes `linux/amd64` images of both variants (`X.Y.Z`/`ubuntu-24.04` and `X.Y.Z-slim`/`slim`) to both registries with SBOM and provenance attestations,
+2. builds and pushes the `linux/amd64` image (`X.Y.Z`/`ubuntu-24.04`) to both registries with SBOM and provenance attestations,
 3. signs the images with cosign,
 4. syncs this README to Docker Hub,
 5. creates the GitHub Release (and the `v<version>` tag, when run by hand),
@@ -373,8 +369,6 @@ When `develop` is stable, it is merged into `main` with a PR, and a release is c
    shellcheck entrypoint.sh docker-job-hook.sh tests/smoke.sh tests/stub/*.sh   # v0.12.0 in CI
    docker build -t github-action-runner:ci .
    tests/smoke.sh github-action-runner:ci
-   # slim variant (CI tests both)
-   docker build --build-arg VARIANT=slim -t github-action-runner:ci-slim . && tests/smoke.sh github-action-runner:ci-slim
    ```
 4. **Update docs** when changing user-visible behavior — `README.md`, `DEPLOYMENT.md`, and `.env.example` should stay in sync.
 5. **Bumping the actions/runner version?** Update `RUNNER_VERSION` *and* `RUNNER_SHA256_AMD64` in `Dockerfile`. See [Updating the runner version](./DEPLOYMENT.md#updating-the-runner-version) for a one-liner that prints the checksum.
