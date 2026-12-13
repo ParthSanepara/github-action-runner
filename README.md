@@ -180,6 +180,7 @@ The image is being built up to match GitHub's hosted `ubuntu-24.04` image ([#38]
 - **From the hosted image ([images/](./images/README.md), group G1):**
   - all of its apt packages, e.g. `wget`, `rsync`, `ssh`, `aria2`, `pigz`, `lz4`, `p7zip`, `sqlite3`, `shellcheck`, `parallel`, `xvfb`, `autoconf`/`automake`/`libtool`/`pkg-config`, `libssl-dev`, `python` (= python3)
   - Git from the git-core PPA, `git-ftp`, Git LFS, zstd and yq at the hosted versions
+- **Compilers (group G2):** g++ and gfortran 12, 13 and 14; Clang/LLVM 16, 17 and 18 with lldb, lld, clang-format and clang-tidy (`clang` = 18); CMake 3.31 and Ninja, as on the hosted image
   - `LANG=C.UTF-8` plus `en_US.UTF-8`; apt assumes `-y`; `safe.directory=*`; github.com's SSH host keys
 - **Environment as on hosted runners:** `ImageOS=ubuntu24`, `ImageVersion` (the image's release version), the tool cache at `/opt/hostedtoolcache` (`RUNNER_TOOL_CACHE`, `AGENT_TOOLSDIRECTORY`; owned by `runner`, so `setup-*` actions can add versions; `ruby/setup-ruby`'s prebuilt Rubies only work at that path), and `~/.local/bin` first on `PATH`.
 

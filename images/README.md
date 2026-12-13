@@ -13,6 +13,7 @@ The Dockerfile runs the scripts in groups, one `RUN` each, so a change rebuilds 
 | Group | Scripts | Contents |
 |---|---|---|
 | G1 | `configure-apt`, `install-apt-packages`, `install-git`, `install-git-lfs`, `install-zstd`, `install-yq`, `configure-system` | The hosted image's ~75 apt packages, Git from the git-core PPA + git-ftp, Git LFS, zstd, yq, apt settings (assume yes, retries), `en_US.UTF-8` |
+| G2 | `install-compilers`, `install-clang`, `install-cmake`, `install-ninja` | g++ and gfortran 12/13/14, Clang/LLVM 16/17/18 (clang, lldb, lld, clang-format, clang-tidy; 18 is the default), CMake (`.cmake.version`, Kitware installer), Ninja |
 
 ## Rules for a new script
 
