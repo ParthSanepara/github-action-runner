@@ -1,0 +1,23 @@
+# images/: the ubuntu-24.04 golden image's install scripts
+
+The image is built to match GitHub's hosted `ubuntu-24.04` image ([#38](https://github.com/ParthSanepara/github-action-runner/issues/38)). Its tools are installed by the scripts here, adapted from [actions/runner-images](https://github.com/actions/runner-images) (MIT, see [`LICENSE.runner-images`](./LICENSE.runner-images)).
+
+- `toolset.json`: what to install. The upstream keys (`apt`, …) are copied unchanged from `images/ubuntu/toolsets/toolset-2404.json` at the tag in `_source.tag`. `pins` is ours: an exact version and SHA-256 (or signing-key fingerprint) for every tool upstream resolves as "latest" at build time.
+- `scripts/helpers/install.sh`: `get_toolset_value`, `download_with_retry`, `verify_sha256`, `check_gpg_fingerprint`.
+- `scripts/build/*.sh`: one script per tool. They run as root during `docker build`, with `images/` bind-mounted at `/imagegeneration`, so nothing here ends up in the image.
+
+## Layer groups
+
+The Dockerfile runs the scripts in groups, one `RUN` each, so a change rebuilds only its group and the ones after it.
+
+| Group | Scripts | Contents |
+|---|---|---|
+| G1 | `configure-apt`, `install-apt-packages`, `install-git`, `install-git-lfs`, `install-zstd`, `install-yq`, `configure-system` | The hosted image's ~75 apt packages, Git from the git-core PPA + git-ftp, Git LFS, zstd, yq, apt settings (assume yes, retries), `en_US.UTF-8` |
+
+## Rules for a new script
+
+- Start with `set -euo pipefail` and source the helpers.
+- Versions come from `toolset.json`, never from "latest" at build time. Every download is checked against a SHA-256 or a signing-key fingerprint stored there.
+- No `curl | bash` installers, no systemd, no snap: this is a container build.
+- Add a smoke test in `tests/smoke.sh` that checks the tool runs as `runner` at the pinned version.
+- When upstream changes, update `_source.tag`, copy the changed keys, and update `pins`.
