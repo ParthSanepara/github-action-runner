@@ -9,14 +9,10 @@ ARG RUNNER_SHA256_AMD64=f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcb
 # Set by BuildKit. No default on purpose: a default would hide a build for
 # another platform, which must fail instead (#20).
 ARG TARGETARCH
-# Image variant: full (default) = everything; slim = no Docker CLI and no
-# build-essential (smaller and faster to pull). Released as :X.Y.Z and :X.Y.Z-slim.
-ARG VARIANT=full
 
 ENV DEBIAN_FRONTEND=noninteractive \
     RUNNER_ALLOW_RUNASROOT=0 \
-    RUNNER_VERSION=${RUNNER_VERSION} \
-    IMAGE_VARIANT=${VARIANT}
+    RUNNER_VERSION=${RUNNER_VERSION}
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -25,16 +21,10 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # than relying on installdependencies.sh to pick the right version.
 # `apt-get upgrade` pulls in security fixes released after the base image
 # was built (the release scan fails on fixable OS vulnerabilities).
-# build-essential is left out of the slim variant (${extra} splits on purpose).
-# hadolint ignore=DL3008,SC2086
-RUN case "${VARIANT}" in \
-        full) extra="build-essential" ;; \
-        slim) extra="" ;; \
-        *)    echo "VARIANT must be full or slim (got ${VARIANT})" >&2; exit 1 ;; \
-    esac \
-    && apt-get update && apt-get upgrade -y --no-install-recommends \
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
-        ${extra} \
+        build-essential \
         ca-certificates \
         curl \
         git \
@@ -57,10 +47,10 @@ RUN case "${VARIANT}" in \
 # *stable* apt channels for Ubuntu 24.04 (noble). The signing keys are checked
 # against their published fingerprints; a rotated key fails the build
 # loudly instead of being trusted silently. There is no Docker daemon in
-# the image: see DOCKER_MODE in entrypoint.sh. The slim variant gets gh only.
+# the image: see DOCKER_MODE in entrypoint.sh.
 ARG DOCKER_GPG_FINGERPRINT=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 ARG GH_CLI_GPG_FINGERPRINT=2C6106201985B60E6C7AC87323F3D4EA75716059
-# hadolint ignore=DL3008,SC2086
+# hadolint ignore=DL3008
 RUN install -m 0755 -d /etc/apt/keyrings \
     && curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc \
     && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
@@ -76,11 +66,9 @@ RUN install -m 0755 -d /etc/apt/keyrings \
         > /etc/apt/sources.list.d/docker.list \
     && echo "deb [arch=${arch} signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
         > /etc/apt/sources.list.d/github-cli.list \
-    && docker_pkgs="" \
-    && if [ "${VARIANT}" = full ]; then docker_pkgs="docker-ce-cli docker-buildx-plugin docker-compose-plugin"; \
-       else rm /etc/apt/sources.list.d/docker.list /etc/apt/keyrings/docker.asc; fi \
     && apt-get update \
-    && apt-get install -y --no-install-recommends ${docker_pkgs} gh \
+    && apt-get install -y --no-install-recommends \
+        docker-ce-cli docker-buildx-plugin docker-compose-plugin gh \
     && rm -rf /var/lib/apt/lists/*
 
 # Non-root user the runner executes as. Passwordless sudo is granted (or not)

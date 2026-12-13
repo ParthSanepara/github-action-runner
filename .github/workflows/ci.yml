@@ -49,19 +49,9 @@ jobs:
 
   build-and-test:
     needs: lint
-    strategy:
-      fail-fast: false
-      matrix:
-        # amd64 only (arm64 was dropped, #38). The arch stays in the job
-        # name because `build-and-test (amd64)` is a required check.
-        arch: [amd64]
-        variant: [full, slim]
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-    # The full variant keeps the plain name: it is a required check.
-    name: build-and-test (${{ matrix.arch }}${{ matrix.variant == 'slim' && ', slim' || '' }})
-    runs-on: ${{ matrix.runner }}
+    # One image, amd64 only (#38). Keep this exact name: it is a required check.
+    name: build-and-test (amd64)
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -72,10 +62,9 @@ jobs:
         with:
           context: .
           load: true
-          build-args: VARIANT=${{ matrix.variant }}
           tags: github-action-runner:ci
-          cache-from: type=gha,scope=ci-${{ matrix.arch }}-${{ matrix.variant }}
-          cache-to: type=gha,mode=max,scope=ci-${{ matrix.arch }}-${{ matrix.variant }}
+          cache-from: type=gha,scope=ci-amd64
+          cache-to: type=gha,mode=max,scope=ci-amd64
 
       - name: Smoke tests
         run: tests/smoke.sh github-action-runner:ci
