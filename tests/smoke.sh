@@ -134,6 +134,19 @@ check "G1: LANG=C.UTF-8, en_US.UTF-8 generated, python is python3" \
 check "G1: apt assumes yes, as on hosted runners" \
     quiet run_in "${IMAGE}" sh -c 'apt-config dump APT::Get::Assume-Yes | grep -q true'
 
+# Golden image group G2: compilers and build tools.
+read -r -a cc_cmds <<<"$(jq -r '(.gcc.versions[], .gfortran.versions[]), (.clang.versions[] | "clang-\(.)", "clang++-\(.)", "clang-format-\(.)", "clang-tidy-\(.)", "ld.lld-\(.)"), "lldb-\(.clang.default_version)"' "${toolset}" | tr '\n' ' ')"
+check "G2: ${#cc_cmds[@]} compilers and LLVM tools run (g++, gfortran, clang 16-18 ...)" \
+    quiet run_in -u runner "${IMAGE}" bash -c 'for c in "$@"; do "$c" --version >/dev/null || { echo "missing: $c"; exit 1; }; done' _ "${cc_cmds[@]}"
+clang_default="$(jq -r .clang.default_version "${toolset}")"
+cmake_v="$(jq -r .cmake.version "${toolset}")"
+ninja_v="$(jq -r .pins.ninja.version "${toolset}")"
+check "G2: clang is Clang ${clang_default}; cmake ${cmake_v}; ninja ${ninja_v}" \
+    quiet run_in -u runner "${IMAGE}" sh -c "clang --version | grep -q 'clang version ${clang_default}\.' && clang-format --version | grep -q 'version ${clang_default}\.' && cmake --version | grep -qx 'cmake version ${cmake_v}' && [ \"\$(ninja --version)\" = ${ninja_v} ] && gfortran --version"
+# shellcheck disable=SC2016  # expands inside the container
+check "G2: a C++ program builds with cmake + ninja + clang and runs" \
+    quiet run_in -u runner "${IMAGE}" bash -c 'd=$(mktemp -d) && cd "$d" && printf "cmake_minimum_required(VERSION 3.20)\nproject(t CXX)\nadd_executable(t t.cpp)\n" > CMakeLists.txt && printf "#include <iostream>\nint main(){std::cout<<\"ok\";}\n" > t.cpp && CXX=clang++ cmake -G Ninja -S . -B b && cmake --build b && [ "$(./b/t)" = ok ]'
+
 # Hosted-runner environment (#38).
 # shellcheck disable=SC2016  # expands inside the container
 check "env: ImageOS=ubuntu24, ImageVersion set" \

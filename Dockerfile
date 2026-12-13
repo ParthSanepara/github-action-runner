@@ -99,6 +99,16 @@ RUN --mount=type=bind,source=images,target=/imagegeneration \
     done \
     && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/*
 
+# G2: compilers and build tools: g++ and gfortran 12/13/14, Clang/LLVM 16/17/18
+# (18 is the default `clang`), CMake (Kitware installer), Ninja.
+RUN --mount=type=bind,source=images,target=/imagegeneration \
+    apt-get update \
+    && for script in install-compilers install-clang install-cmake install-ninja; do \
+        echo "=== ${script}"; \
+        bash "/imagegeneration/scripts/build/${script}.sh" || exit 1; \
+    done \
+    && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/*
+
 # Non-root user the runner executes as. Passwordless sudo is granted (or not)
 # at container start by entrypoint.sh, according to RUNNER_SUDO.
 RUN useradd -m -s /bin/bash runner \

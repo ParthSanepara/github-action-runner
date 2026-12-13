@@ -87,6 +87,36 @@
       "zip"
     ]
   },
+  "gcc": {
+    "versions": [
+      "g++-12",
+      "g++-13",
+      "g++-14"
+    ]
+  },
+  "gfortran": {
+    "versions": [
+      "gfortran-12",
+      "gfortran-13",
+      "gfortran-14"
+    ]
+  },
+  "clang": {
+    "versions": [
+      "16",
+      "17",
+      "18"
+    ],
+    "default_version": "18"
+  },
+  "cmake": {
+    "version": "3.31.6",
+    "pinnedDetails": {
+      "reason": "Pinned to avoid CMake 4.0 compatibility issues",
+      "link": "https://github.com/actions/runner-images/issues/11926",
+      "review-at": "2026-12-01"
+    }
+  },
   "pins": {
     "git_lfs": {
       "version": "3.8.1",
@@ -110,6 +140,14 @@
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
       "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=",
       "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk="
-    ]
+    ],
+    "cmake": {
+      "sha256": "518c76bd18cc4ca5faab891db69b1289dc1bf134f394f0983a19576711b95210",
+      "note": "version is .cmake.version; checksum of cmake-<version>-linux-x86_64.sh from Kitware's SHA-256.txt"
+    },
+    "ninja": {
+      "version": "1.13.2",
+      "sha256": "5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6"
+    }
   }
 }
