@@ -135,7 +135,7 @@ check "G1: apt assumes yes, as on hosted runners" \
     quiet run_in "${IMAGE}" sh -c 'apt-config dump APT::Get::Assume-Yes | grep -q true'
 
 # Golden image group G2: compilers and build tools.
-read -r -a cc_cmds <<<"$(jq -r '(.gcc.versions[], .gfortran.versions[]), (.clang.versions[] | "clang-\(.)", "clang++-\(.)", "clang-format-\(.)", "clang-tidy-\(.)", "lldb-\(.)", "ld.lld-\(.)")' "${toolset}" | tr '\n' ' ')"
+read -r -a cc_cmds <<<"$(jq -r '(.gcc.versions[], .gfortran.versions[]), (.clang.versions[] | "clang-\(.)", "clang++-\(.)", "clang-format-\(.)", "clang-tidy-\(.)", "ld.lld-\(.)"), "lldb-\(.clang.default_version)"' "${toolset}" | tr '\n' ' ')"
 check "G2: ${#cc_cmds[@]} compilers and LLVM tools run (g++, gfortran, clang 16-18 ...)" \
     quiet run_in -u runner "${IMAGE}" bash -c 'for c in "$@"; do "$c" --version >/dev/null || { echo "missing: $c"; exit 1; }; done' _ "${cc_cmds[@]}"
 clang_default="$(jq -r .clang.default_version "${toolset}")"

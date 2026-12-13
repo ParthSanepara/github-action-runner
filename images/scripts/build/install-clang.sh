@@ -1,7 +1,12 @@
 #!/bin/bash
-# Clang/LLVM versions from toolset.json (clang, lldb, lld, clang-format,
-# clang-tidy), from the Ubuntu 24.04 archive; .clang.default_version becomes
-# `clang`, `clang++`, `clang-format`, … (upstream: install-clang.sh).
+# Clang/LLVM versions from toolset.json (clang, lld, clang-format, clang-tidy),
+# from the Ubuntu 24.04 archive; .clang.default_version becomes `clang`,
+# `clang++`, `clang-format`, … (upstream: install-clang.sh).
+#
+# lldb only for the default version: python3-lldb-NN packages conflict with
+# each other, so only one lldb can be installed. Upstream installs the
+# versions one after another, default last, so the hosted image also ends up
+# with the default's lldb only.
 set -euo pipefail
 # shellcheck source=../helpers/install.sh
 source "${IMAGE_FOLDER:-/imagegeneration}/scripts/helpers/install.sh"
@@ -11,8 +16,9 @@ default=$(get_toolset_value '.clang.default_version')
 
 packages=()
 for v in "${versions[@]}"; do
-    packages+=("clang-${v}" "lldb-${v}" "lld-${v}" "clang-format-${v}" "clang-tidy-${v}")
+    packages+=("clang-${v}" "lld-${v}" "clang-format-${v}" "clang-tidy-${v}")
 done
+packages+=("lldb-${default}")
 echo "Installing ${packages[*]}"
 apt-get install -y --no-install-recommends "${packages[@]}"
 
