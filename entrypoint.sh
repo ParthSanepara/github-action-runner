@@ -46,6 +46,12 @@
 #                         host; dind: one runner per sidecar).
 set -euo pipefail
 
+# The image puts ~/.local/bin (writable by the runner user, so by jobs) first
+# on PATH for jobs. This script runs as root and must never run a job's file,
+# so it uses a root-only PATH; as_runner restores the image's PATH.
+readonly RUNNER_PATH="${PATH}"
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
 readonly RUNNER_USER=runner
 readonly RUNNER_HOME=/home/runner
 readonly AUTH_FAILURE_DELAY=60   # seconds to wait before exiting on a permanent auth error
@@ -65,10 +71,10 @@ is_root=0
 as_runner() {
     if (( is_root )); then
         env -u GITHUB_PAT -u GITHUB_PAT_FILE -u GITHUB_APP_PRIVATE_KEY_FILE -u RUNNER_TOKEN \
-            HOME="${RUNNER_HOME}" USER="${RUNNER_USER}" LOGNAME="${RUNNER_USER}" \
-            setpriv --reuid="${RUNNER_USER}" --regid="${RUNNER_USER}" --init-groups -- "$@"
+            HOME="${RUNNER_HOME}" USER="${RUNNER_USER}" LOGNAME="${RUNNER_USER}" PATH="${RUNNER_PATH}" \
+            /usr/bin/setpriv --reuid="${RUNNER_USER}" --regid="${RUNNER_USER}" --init-groups -- "$@"
     else
-        env -u GITHUB_PAT -u GITHUB_PAT_FILE -u GITHUB_APP_PRIVATE_KEY_FILE -u RUNNER_TOKEN "$@"
+        env -u GITHUB_PAT -u GITHUB_PAT_FILE -u GITHUB_APP_PRIVATE_KEY_FILE -u RUNNER_TOKEN PATH="${RUNNER_PATH}" "$@"
     fi
 }
 
