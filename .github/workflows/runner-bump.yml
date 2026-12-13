@@ -63,7 +63,7 @@ jobs:
         env:
           LATEST: ${{ steps.check.outputs.latest }}
         run: |
-          for arch in x64 arm64; do
+          for arch in x64; do
             url="https://github.com/actions/runner/releases/download/v${LATEST}/actions-runner-linux-${arch}-${LATEST}.tar.gz"
             sum="$(curl -fsSL "${url}" | sha256sum | cut -d' ' -f1)"
             published="$(grep -oP "(?<=<!-- BEGIN SHA linux-${arch} -->)[0-9a-f]{64}" release-body.md || true)"
@@ -73,10 +73,7 @@ jobs:
             fi
             [[ -n "${published}" ]] || echo "::warning::No published checksum for linux-${arch} in the release notes; using the computed one."
             echo "linux-${arch}: ${sum}"
-            case "${arch}" in
-              x64)   sed -i "s/^ARG RUNNER_SHA256_AMD64=.*/ARG RUNNER_SHA256_AMD64=${sum}/" Dockerfile ;;
-              arm64) sed -i "s/^ARG RUNNER_SHA256_ARM64=.*/ARG RUNNER_SHA256_ARM64=${sum}/" Dockerfile ;;
-            esac
+            sed -i "s/^ARG RUNNER_SHA256_AMD64=.*/ARG RUNNER_SHA256_AMD64=${sum}/" Dockerfile
           done
           sed -i "s/^ARG RUNNER_VERSION=.*/ARG RUNNER_VERSION=${LATEST}/" Dockerfile
           rm -f release-body.md
