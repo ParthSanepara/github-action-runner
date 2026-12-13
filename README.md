@@ -174,7 +174,13 @@ All settings are environment variables.
 
 ### Tools in the image
 
-From Ubuntu 24.04 LTS: `git`, `curl`, `jq`, `python3` (+ `pip`, `venv`), `build-essential` (gcc, make), `openssl`, `xz-utils`, `gnupg`, `zip`/`unzip`, `sudo`. From the vendors' stable channels: Docker CLI with the `compose` and `buildx` plugins, and GitHub CLI (`gh`).
+The image is being built up to match GitHub's hosted `ubuntu-24.04` image ([#38](https://github.com/ParthSanepara/github-action-runner/issues/38)). So far it has:
+
+- **Base:** `python3` (+ `pip`, `venv`), `build-essential` (gcc, make), `openssl`, `gnupg`, `sudo`, from Ubuntu 24.04 LTS. Docker CLI with the `compose` and `buildx` plugins, and GitHub CLI (`gh`), from the vendors' stable channels.
+- **From the hosted image ([images/](./images/README.md), group G1):**
+  - all of its apt packages, e.g. `wget`, `rsync`, `ssh`, `aria2`, `pigz`, `lz4`, `p7zip`, `sqlite3`, `shellcheck`, `parallel`, `xvfb`, `autoconf`/`automake`/`libtool`/`pkg-config`, `libssl-dev`, `python` (= python3)
+  - Git from the git-core PPA, `git-ftp`, Git LFS, zstd and yq at the hosted versions
+  - `LANG=C.UTF-8` plus `en_US.UTF-8`; apt assumes `-y`; `safe.directory=*`; github.com's SSH host keys
 
 ### GitHub App auth
 
@@ -366,7 +372,7 @@ When `develop` is stable, it is merged into `main` with a PR, and a release is c
 2. **Branch from `develop` and open the PR against `develop`.** Keep diffs focused; refactors belong in their own PR. CI (lint, amd64 build, smoke tests) must pass.
 3. **Local sanity check** before pushing — the same checks CI runs:
    ```bash
-   shellcheck entrypoint.sh docker-job-hook.sh tests/smoke.sh tests/stub/*.sh   # v0.12.0 in CI
+   shellcheck -x entrypoint.sh docker-job-hook.sh tests/smoke.sh tests/stub/*.sh images/scripts/*/*.sh   # v0.12.0 in CI
    docker build -t github-action-runner:ci .
    tests/smoke.sh github-action-runner:ci
    ```

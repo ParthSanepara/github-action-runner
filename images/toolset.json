@@ -1,0 +1,107 @@
+{
+  "_source": {
+    "repository": "actions/runner-images",
+    "path": "images/ubuntu/toolsets/toolset-2404.json",
+    "tag": "ubuntu24/20261129.29",
+    "note": "Upstream keys are copied as they are; only the keys this image installs so far are kept. \"pins\" is ours: exact versions and SHA-256 for tools upstream resolves as latest at build time."
+  },
+  "apt": {
+    "vital_packages": [
+      "bzip2",
+      "curl",
+      "g++",
+      "gcc",
+      "make",
+      "jq",
+      "tar",
+      "unzip",
+      "wget"
+    ],
+    "common_packages": [
+      "autoconf",
+      "automake",
+      "dbus",
+      "dnsutils",
+      "dpkg",
+      "dpkg-dev",
+      "fakeroot",
+      "fonts-noto-color-emoji",
+      "gnupg2",
+      "iproute2",
+      "iputils-ping",
+      "libyaml-dev",
+      "libtool",
+      "libssl-dev",
+      "libicu-dev",
+      "libsqlite3-dev",
+      "locales",
+      "mercurial",
+      "openssh-client",
+      "p7zip-rar",
+      "pkg-config",
+      "python-is-python3",
+      "rpm",
+      "texinfo",
+      "tk",
+      "tree",
+      "tzdata",
+      "upx",
+      "xvfb",
+      "xz-utils",
+      "zsync"
+    ],
+    "cmd_packages": [
+      "acl",
+      "aria2",
+      "binutils",
+      "bison",
+      "brotli",
+      "libnss3-tools",
+      "coreutils",
+      "file",
+      "findutils",
+      "flex",
+      "ftp",
+      "haveged",
+      "lz4",
+      "m4",
+      "mediainfo",
+      "netcat",
+      "net-tools",
+      "p7zip-full",
+      "parallel",
+      "patchelf",
+      "pigz",
+      "pollinate",
+      "rsync",
+      "shellcheck",
+      "sphinxsearch",
+      "sqlite3",
+      "ssh",
+      "sshpass",
+      "sudo",
+      "systemd-coredump",
+      "swig",
+      "telnet",
+      "time",
+      "zip"
+    ]
+  },
+  "pins": {
+    "git_lfs": {
+      "version": "3.8.1",
+      "sha256": "e72cf723a4a660438862282e8aecf3885fc8123e88bfcad534cf6b941a354b75"
+    },
+    "zstd": {
+      "version": "1.6.0",
+      "sha256": "2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8"
+    },
+    "yq": {
+      "version": "4.54.3",
+      "sha256": "129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973"
+    },
+    "git_core_ppa": {
+      "fingerprint": "F911AB184317630C59970973E363C90F8F1B6217"
+    }
+  }
+}

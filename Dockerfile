@@ -12,7 +12,9 @@ ARG TARGETARCH
 
 ENV DEBIAN_FRONTEND=noninteractive \
     RUNNER_ALLOW_RUNASROOT=0 \
-    RUNNER_VERSION=${RUNNER_VERSION}
+    RUNNER_VERSION=${RUNNER_VERSION} \
+    LANG=C.UTF-8 \
+    ACCEPT_EULA=Y
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -70,6 +72,24 @@ RUN install -m 0755 -d /etc/apt/keyrings \
     && apt-get install -y --no-install-recommends \
         docker-ce-cli docker-buildx-plugin docker-compose-plugin gh \
     && rm -rf /var/lib/apt/lists/*
+
+# ---------------------------------------------------------------------------
+# Golden image layer groups (#38). The scripts and the tool list live in
+# images/ (adapted from actions/runner-images, toolset.json pinned to an
+# upstream release); they are bind-mounted for the build, not copied into the
+# image. One RUN per group, so a change rebuilds only its group and the ones
+# after it.
+# ---------------------------------------------------------------------------
+
+# G1: the hosted image's apt packages, Git (git-core PPA) + git-ftp + Git LFS,
+# zstd, yq, apt settings and locales.
+RUN --mount=type=bind,source=images,target=/imagegeneration \
+    for script in configure-apt install-apt-packages install-git install-git-lfs \
+                  install-zstd install-yq configure-system; do \
+        echo "=== ${script}"; \
+        bash "/imagegeneration/scripts/build/${script}.sh" || exit 1; \
+    done \
+    && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/*
 
 # Non-root user the runner executes as. Passwordless sudo is granted (or not)
 # at container start by entrypoint.sh, according to RUNNER_SUDO.

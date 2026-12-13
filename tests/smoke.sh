@@ -111,6 +111,27 @@ check "tools: docker CLI with compose and buildx plugins" \
     quiet run_in -u runner "${IMAGE}" sh -c 'docker --version && docker compose version && docker buildx version'
 check "tools: gcc, make" \
     quiet run_in -u runner "${IMAGE}" sh -c 'gcc --version && make --version'
+
+# Golden image group G1 (images/toolset.json, #38).
+toolset="${HERE}/../images/toolset.json"
+read -r -a apt_pkgs <<<"$(jq -r '.apt.vital_packages[], .apt.common_packages[], .apt.cmd_packages[]' "${toolset}" | tr '\n' ' ')"
+check "G1: all ${#apt_pkgs[@]} apt packages of the hosted image are installed" \
+    quiet run_in "${IMAGE}" dpkg-query -W "${apt_pkgs[@]}"
+lfs_v="$(jq -r .pins.git_lfs.version "${toolset}")"
+zstd_v="$(jq -r .pins.zstd.version "${toolset}")"
+yq_v="$(jq -r .pins.yq.version "${toolset}")"
+check "G1: git-lfs ${lfs_v}, zstd ${zstd_v}, yq ${yq_v} (pinned)" \
+    quiet run_in -u runner "${IMAGE}" sh -c "git lfs version | grep -F 'git-lfs/${lfs_v} ' && zstd --version | grep -F 'v${zstd_v},' && yq --version | grep -F 'v${yq_v}'"
+# shellcheck disable=SC2016  # expands inside the container
+check "G1: git from the git-core PPA (newer than the archive's 2.43), PPA source removed" \
+    quiet run_in -u runner "${IMAGE}" sh -c 'v="$(git --version | cut -d" " -f3)"; [ "$(printf "%s\n" 2.44 "$v" | sort -V | head -1)" = 2.44 ] && [ ! -e /etc/apt/sources.list.d/git-core-ppa.list ]'
+check "G1: git LFS filters, safe.directory and github.com host keys are configured" \
+    quiet run_in -u runner "${IMAGE}" sh -c 'git config --system filter.lfs.process && git config --system --get-all safe.directory | grep -qx "*" && grep -q "^github.com ssh-ed25519 " /etc/ssh/ssh_known_hosts'
+# shellcheck disable=SC2016  # expands inside the container
+check "G1: LANG=C.UTF-8, en_US.UTF-8 generated, python is python3" \
+    quiet run_in -u runner "${IMAGE}" sh -c '[ "$LANG" = C.UTF-8 ] && locale -a | grep -qix "en_US.utf8" && python --version | grep -q "^Python 3"'
+check "G1: apt assumes yes, as on hosted runners" \
+    quiet run_in "${IMAGE}" sh -c 'apt-config dump APT::Get::Assume-Yes | grep -q true'
 check "health check is configured" \
     test -n "$(docker inspect -f '{{if .Config.Healthcheck}}{{.Config.Healthcheck.Test}}{{end}}' "${IMAGE}")"
 # shellcheck disable=SC2016  # expands inside the container
