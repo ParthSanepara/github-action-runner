@@ -2,7 +2,7 @@ name: Release
 
 # Two ways to release, both from main only:
 #   - push a tag:  git tag v1.2.0 <commit on main> && git push origin v1.2.0
-#     (all registries, linux/amd64, :latest unless it is a pre-release)
+#     (all registries, linux/amd64, :ubuntu-24.04 unless it is a pre-release)
 #   - run the workflow by hand on main with a version (and options, or dry run).
 on:
   push:
@@ -24,7 +24,7 @@ on:
         default: true
         type: boolean
       mark_latest:
-        description: 'Also tag as :latest and :slim, and mark the GitHub Release as latest (ignored for pre-releases)'
+        description: 'Also tag as :ubuntu-24.04 (+ :latest) and :slim, and mark the GitHub Release as latest (ignored for pre-releases)'
         required: true
         default: true
         type: boolean
@@ -47,7 +47,7 @@ concurrency:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write        # create the git tag and GitHub Release
       packages: write        # push to ghcr.io
@@ -85,9 +85,9 @@ jobs:
             echo "::error::Version '${VERSION}' is not valid semver (tags: v1.2.3 or v1.2.3-rc1)"
             exit 1
           fi
-          # A pre-release (1.2.0-rc1) never moves :latest or :slim.
+          # A pre-release (1.2.0-rc1) never moves :ubuntu-24.04, :latest or :slim.
           if [[ "${VERSION}" == *-* && "${MARK_LATEST}" == "true" ]]; then
-            echo "::notice::${VERSION} is a pre-release: :latest and :slim are left unchanged."
+            echo "::notice::${VERSION} is a pre-release: :ubuntu-24.04, :latest and :slim are left unchanged."
             MARK_LATEST=false
           fi
           for name in VERSION PUSH_DOCKERHUB PUSH_GHCR MARK_LATEST PLATFORMS DRY_RUN; do
@@ -130,13 +130,14 @@ jobs:
           images=()
           [[ "${PUSH_DOCKERHUB}" == "true" ]] && images+=("${DOCKERHUB_NAMESPACE}/${IMAGE_NAME}")
           [[ "${PUSH_GHCR}" == "true" ]] && images+=("${GHCR_NAMESPACE}/${IMAGE_NAME}")
-          # full: :X.Y.Z and :latest; slim: :X.Y.Z-slim and :slim
+          # full: :X.Y.Z and :ubuntu-24.04 (the golden image; :latest is a
+          # deprecated alias, dropped in a later release); slim: :X.Y.Z-slim and :slim
           tags=() slim_tags=()
           for image in "${images[@]}"; do
             tags+=("${image}:${VERSION}")
             slim_tags+=("${image}:${VERSION}-slim")
             if [[ "${MARK_LATEST}" == "true" ]]; then
-              tags+=("${image}:latest")
+              tags+=("${image}:ubuntu-24.04" "${image}:latest")
               slim_tags+=("${image}:slim")
             fi
           done

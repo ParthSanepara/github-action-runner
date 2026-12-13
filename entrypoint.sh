@@ -25,7 +25,8 @@
 #   GITHUB_API_URL        API base; worked out from GITHUB_URL when unset:
 #                         api.github.com, api.<name>.ghe.com, or <GITHUB_URL>/api/v3.
 #   RUNNER_NAME           Defaults to the container hostname.
-#   RUNNER_LABELS         Comma-separated labels (e.g. "self-hosted,linux,gpu").
+#   RUNNER_LABELS         Extra comma-separated labels (e.g. "gpu,large"); the
+#                         runner always has ubuntu-24.04 (+ self-hosted, Linux, X64).
 #   RUNNER_GROUP          Runner group (org scope only; ignored for repo scope).
 #   RUNNER_WORKDIR        Job work directory. Default: _work.
 #   RUNNER_SUDO           1 (default) = passwordless sudo for jobs.
@@ -218,7 +219,14 @@ if [[ "${docker_prune}" == "1" && -n "${ACTIONS_RUNNER_HOOK_JOB_STARTED:-}${ACTI
 fi
 
 runner_name="${RUNNER_NAME:-$(hostname)}"
+# Every runner carries the golden image's label, so workflows target it with
+# `runs-on: [self-hosted, ubuntu-24.04]` (a bare `ubuntu-24.04` goes to
+# GitHub-hosted runners). RUNNER_LABELS adds to it; labels are case-insensitive.
+image_label="ubuntu-24.04"
 runner_labels="${RUNNER_LABELS:-}"
+if [[ ",${runner_labels,,}," != *",${image_label},"* ]]; then
+    runner_labels="${image_label}${runner_labels:+,${runner_labels}}"
+fi
 runner_workdir="${RUNNER_WORKDIR:-_work}"
 
 # ---------------------------------------------------------------------------
@@ -468,7 +476,8 @@ else
     log "RUNNER_EPHEMERAL=0: persistent runner; the work directory and tool caches are kept between jobs."
 fi
 [[ "${runner_disable_update}" == "1" ]] && config_args+=(--disableupdate)
-[[ -n "${runner_labels}" ]] && config_args+=(--labels "${runner_labels}")
+config_args+=(--labels "${runner_labels}")
+log "Labels: ${runner_labels} (the runner adds self-hosted, Linux, X64)"
 [[ -n "${runner_group}" ]]  && config_args+=(--runnergroup "${runner_group}")
 
 as_runner ./config.sh "${config_args[@]}"

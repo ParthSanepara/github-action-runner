@@ -239,6 +239,8 @@ check "config.sh and run.sh run as the runner user" lacks "uid=0 " "${logs}"
 check "no secrets in config.sh's environment" lacks "secrets in env: [1-9]" "${logs}"
 check "config.sh gets --ephemeral, --replace and the work directory" \
     grep -q -- "--work /runner-work --unattended --replace --ephemeral" <<<"${logs}"
+check "without RUNNER_LABELS the runner is labelled ubuntu-24.04" \
+    grep -q -- "--labels ubuntu-24.04\( \|$\)" <<<"${logs}"
 check "absolute RUNNER_WORKDIR is created and owned by runner" \
     test "$(docker exec "${c}" stat -c %U /runner-work)" = "runner"
 docker stop -t 20 "${c}" >/dev/null
@@ -270,18 +272,23 @@ sleep 3
 check "docker restart reconfigures despite leftover .runner" \
     test "$(docker logs "${c}" 2>&1 | grep -c 'args: --url')" = 2
 c="${PREFIX}-ghes"
-start_stub "${c}" -e GITHUB_URL=https://ghes.example.com
+start_stub "${c}" -e GITHUB_URL=https://ghes.example.com -e RUNNER_LABELS=gpu,large
 wait_for_log "${c}" "stub run.sh" 20 >/dev/null
+logs="$(docker logs "${c}" 2>&1)"
 check "GITHUB_URL: config.sh registers at <GITHUB_URL>/<owner>/<repo>" \
-    grep -q -- "args: --url https://ghes.example.com/a/b " <<<"$(docker logs "${c}" 2>&1)"
+    grep -q -- "args: --url https://ghes.example.com/a/b " <<<"${logs}"
+check "RUNNER_LABELS is added after ubuntu-24.04" \
+    grep -q -- "--labels ubuntu-24.04,gpu,large\( \|$\)" <<<"${logs}"
 docker rm -f "${c}" >/dev/null
 
 c="${PREFIX}-persist"
-start_stub "${c}" -e RUNNER_EPHEMERAL=0 -e RUNNER_DISABLE_UPDATE=1
+start_stub "${c}" -e RUNNER_EPHEMERAL=0 -e RUNNER_DISABLE_UPDATE=1 -e RUNNER_LABELS=gpu,Ubuntu-24.04
 wait_for_log "${c}" "stub run.sh" 20 >/dev/null
 logs="$(docker logs "${c}" 2>&1)"
 check "RUNNER_EPHEMERAL=0 registers without --ephemeral" bash -c '! grep -q -- "--ephemeral" <<<"$1"' _ "$(grep 'args: --url' <<<"${logs}")"
 check "RUNNER_DISABLE_UPDATE=1 passes --disableupdate" grep -q -- "--disableupdate" <<<"${logs}"
+check "ubuntu-24.04 in RUNNER_LABELS (any case) is not added twice" \
+    grep -q -- "--labels gpu,Ubuntu-24.04\( \|$\)" <<<"${logs}"
 docker rm -f "${c}" >/dev/null
 
 # ---------------------------------------------------------------------------

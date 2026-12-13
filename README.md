@@ -1,7 +1,7 @@
 # github-action-runner
 
 [![Docker Pulls](https://img.shields.io/docker/pulls/parthsanepara/github-action-runner.svg)](https://hub.docker.com/r/parthsanepara/github-action-runner)
-[![Docker Image Size](https://img.shields.io/docker/image-size/parthsanepara/github-action-runner/latest)](https://hub.docker.com/r/parthsanepara/github-action-runner)
+[![Docker Image Size](https://img.shields.io/docker/image-size/parthsanepara/github-action-runner/ubuntu-24.04)](https://hub.docker.com/r/parthsanepara/github-action-runner)
 [![Docker Image Version](https://img.shields.io/docker/v/parthsanepara/github-action-runner?sort=semver)](https://hub.docker.com/r/parthsanepara/github-action-runner/tags)
 [![GHCR](https://img.shields.io/badge/ghcr.io-parthsanepara%2Fgithub--action--runner-blue?logo=github)](https://github.com/parthsanepara/github-action-runner/pkgs/container/github-action-runner)
 [![Platforms](https://img.shields.io/badge/platform-linux%2Famd64-lightgrey)](https://hub.docker.com/r/parthsanepara/github-action-runner/tags)
@@ -36,7 +36,7 @@ docker run -d --restart=always \
   --name gha-runner \
   -e GITHUB_PAT=ghp_yourtokenhere \
   -e GITHUB_REPOSITORY=owner/repo \
-  parthsanepara/github-action-runner:latest
+  parthsanepara/github-action-runner:ubuntu-24.04
 ```
 
 **GitHub Container Registry:**
@@ -46,7 +46,7 @@ docker run -d --restart=always \
   --name gha-runner \
   -e GITHUB_PAT=ghp_yourtokenhere \
   -e GITHUB_REPOSITORY=owner/repo \
-  ghcr.io/parthsanepara/github-action-runner:latest
+  ghcr.io/parthsanepara/github-action-runner:ubuntu-24.04
 ```
 
 For org-wide runners, replace `GITHUB_REPOSITORY` with `GITHUB_ORG=my-org`.
@@ -58,6 +58,18 @@ docker logs -f gha-runner
 ```
 
 Then check **GitHub → Settings → Actions → Runners** — the runner should appear as **Idle**.
+
+### 4. Use it in a workflow
+
+Every runner has the label `ubuntu-24.04`: this image is the **ubuntu-24.04 golden image**. Target it together with `self-hosted`:
+
+```yaml
+jobs:
+  build:
+    runs-on: [self-hosted, ubuntu-24.04]
+```
+
+A bare `runs-on: ubuntu-24.04` goes to GitHub-hosted runners, not to this one. Don't use `ubuntu-latest`: it moves to a new Ubuntu release without notice.
 
 ## docker-compose example
 
@@ -73,7 +85,7 @@ Create `compose.yml`:
 ```yaml
 services:
   runner:
-    image: parthsanepara/github-action-runner:latest   # or ghcr.io/parthsanepara/...
+    image: parthsanepara/github-action-runner:ubuntu-24.04   # or ghcr.io/parthsanepara/...
     restart: always
     env_file: .env
 ```
@@ -96,12 +108,14 @@ Two variants are published:
 
 | Tag | Contents |
 |-----|----------|
-| `X.Y.Z`, `latest` | **Full** (default): everything in [Tools in the image](#tools-in-the-image), including the Docker CLI and build-essential. |
+| `X.Y.Z`, `ubuntu-24.04` | **Full** (default), the ubuntu-24.04 golden image: everything in [Tools in the image](#tools-in-the-image), including the Docker CLI and build-essential. |
 | `X.Y.Z-slim`, `slim` | **Slim**: no Docker CLI (so no `DOCKER_MODE`) and no build-essential. Smaller and quicker to pull, for jobs that need neither. |
+
+`latest` still points to the same image as `ubuntu-24.04` but is deprecated and will stop being updated in a later release; switch to `ubuntu-24.04`.
 
 Tags follow the **image release version**, not the underlying actions/runner version. Each [GitHub Release](https://github.com/parthsanepara/github-action-runner/releases) lists the bundled actions/runner version and the image digest; inside an image, it is in the `RUNNER_VERSION` environment variable.
 
-**Development builds:** `ghcr.io/parthsanepara/github-action-runner:edge` follows `develop` (rebuilt after CI passes on each push), and `:sha-<short>` pins one of those builds; `:edge-slim` and `:sha-<short>-slim` are the slim variant. They are for trying changes before a release; use a version tag in production.
+**Development builds:** `ghcr.io/parthsanepara/github-action-runner:ubuntu-24.04-edge` follows `develop` (rebuilt after CI passes on each push; `:edge` is a deprecated alias), and `:sha-<short>` pins one of those builds; `:edge-slim` and `:sha-<short>-slim` are the slim variant. They are for trying changes before a release; use a version tag in production.
 
 ## Verifying images
 
@@ -112,8 +126,8 @@ cosign verify ghcr.io/parthsanepara/github-action-runner:1.0.0 \
   --certificate-identity-regexp '^https://github.com/ParthSanepara/github-action-runner/\.github/workflows/release\.yml@refs/(heads/main|tags/v[0-9].*)$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
-# :edge images are signed by the Edge workflow on develop
-cosign verify ghcr.io/parthsanepara/github-action-runner:edge \
+# :ubuntu-24.04-edge images are signed by the Edge workflow on develop
+cosign verify ghcr.io/parthsanepara/github-action-runner:ubuntu-24.04-edge \
   --certificate-identity https://github.com/ParthSanepara/github-action-runner/.github/workflows/edge.yml@refs/heads/develop \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
@@ -149,7 +163,7 @@ All settings are environment variables.
 | `GITHUB_URL` | no | `https://github.com` | Server base URL for [GitHub Enterprise Server or GHE.com](#github-enterprise-server-and-ghecom). |
 | `GITHUB_API_URL` | no | worked out | API base. Default: `https://api.github.com`, `https://api.<name>.ghe.com` for GHE.com, `<GITHUB_URL>/api/v3` for GHES. |
 | `RUNNER_NAME` | no | container hostname | Display name in GitHub Runners UI. |
-| `RUNNER_LABELS` | no | `self-hosted,linux` | Comma-separated extras, e.g. `gpu,large`. |
+| `RUNNER_LABELS` | no | — | Comma-separated extra labels, e.g. `gpu,large`. The runner always has `ubuntu-24.04` (and GitHub adds `self-hosted`, `Linux`, `X64`). |
 | `RUNNER_GROUP` | no | — | Org runner group (org scope only). |
 | `RUNNER_WORKDIR` | no | `_work` | Job checkout directory inside the container. Absolute paths are created for you. |
 | `RUNNER_SUDO` | no | `1` | `1`: jobs get passwordless sudo. `0`: no sudo, and jobs cannot read the PAT or app key (see [Security](#security)). |
@@ -177,7 +191,7 @@ A GitHub App replaces the long-lived PAT tied to one person's account. The conta
 ```yaml
 services:
   runner:
-    image: ghcr.io/parthsanepara/github-action-runner:latest
+    image: ghcr.io/parthsanepara/github-action-runner:ubuntu-24.04
     restart: always
     environment:
       GITHUB_APP_ID: "123456"
@@ -225,14 +239,14 @@ In both modes `docker build`, `docker compose up`, `docker/build-push-action` an
 ```yaml
 services:
   runner:
-    image: ghcr.io/parthsanepara/github-action-runner:latest
+    image: ghcr.io/parthsanepara/github-action-runner:ubuntu-24.04
     restart: always
     stop_grace_period: 2m
     network_mode: host                 # jobs reach `docker compose` stacks on 127.0.0.1
     environment:
       GITHUB_REPOSITORY: owner/repo
       GITHUB_PAT_FILE: /run/secrets/gh_pat
-      RUNNER_LABELS: self-hosted,linux,docker
+      RUNNER_LABELS: docker
       RUNNER_WORKDIR: /runner-work     # same path on the host, see below
       DOCKER_MODE: socket
       DOCKER_PRUNE_AFTER_JOB: "1"      # one runner per host
@@ -291,7 +305,7 @@ for i in 1 2 3 4; do
     --name gha-runner-$i \
     -e GITHUB_PAT=$GITHUB_PAT \
     -e GITHUB_REPOSITORY=owner/repo \
-    parthsanepara/github-action-runner:latest
+    parthsanepara/github-action-runner:ubuntu-24.04
 done
 ```
 
@@ -316,13 +330,13 @@ See [DEPLOYMENT.md](./DEPLOYMENT.md) for the full local-dev workflow and [`.env.
 
 Releases are cut from `main` only. Merge `develop` into `main` with a PR, then either:
 
-- **push a tag** on `main`: `git checkout main && git pull && git tag v1.2.0 && git push origin v1.2.0`. The version comes from the tag; both registries, `linux/amd64`, both variants; `:latest` and `:slim` move only for a final release, never for a pre-release (`v1.2.0-rc1`). A tag on a commit that is not on `main` fails the run; or
-- go to **Actions → Release → Run workflow**, choose `main` and supply a semver version (this also lets you pick registries and `:latest`).
+- **push a tag** on `main`: `git checkout main && git pull && git tag v1.2.0 && git push origin v1.2.0`. The version comes from the tag; both registries, `linux/amd64`, both variants; `:ubuntu-24.04` (+ the deprecated `:latest`) and `:slim` move only for a final release, never for a pre-release (`v1.2.0-rc1`). A tag on a commit that is not on `main` fails the run; or
+- go to **Actions → Release → Run workflow**, choose `main` and supply a semver version (this also lets you pick registries and whether `:ubuntu-24.04` moves).
 
 The workflow:
 
 1. scans the image with Trivy, and fails on fixable CRITICAL/HIGH vulnerabilities in OS packages (vulnerabilities in libraries bundled with actions/runner are reported in the run summary; only a runner bump fixes them),
-2. builds and pushes `linux/amd64` images of both variants (`X.Y.Z`/`latest` and `X.Y.Z-slim`/`slim`) to both registries with SBOM and provenance attestations,
+2. builds and pushes `linux/amd64` images of both variants (`X.Y.Z`/`ubuntu-24.04` and `X.Y.Z-slim`/`slim`) to both registries with SBOM and provenance attestations,
 3. signs the images with cosign,
 4. syncs this README to Docker Hub,
 5. creates the GitHub Release (and the `v<version>` tag, when run by hand),
