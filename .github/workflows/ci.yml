@@ -43,15 +43,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Native runners per architecture: no QEMU emulation, so the arm64
-        # build takes about as long as amd64.
-        arch: [amd64, arm64]
+        # amd64 only (arm64 was dropped, #38). The arch stays in the job
+        # name because `build-and-test (amd64)` is a required check.
+        arch: [amd64]
         variant: [full, slim]
         include:
           - arch: amd64
             runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
     # The full variant keeps the plain name: it is a required check.
     name: build-and-test (${{ matrix.arch }}${{ matrix.variant == 'slim' && ', slim' || '' }})
     runs-on: ${{ matrix.runner }}

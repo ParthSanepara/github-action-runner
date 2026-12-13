@@ -2,13 +2,12 @@
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
 ARG RUNNER_VERSION=2.339.0
-# TARGETARCH is provided automatically by `docker buildx` (values: amd64, arm64, ...).
-# Per-arch SHA-256 sums for the runner tarball. Update these when bumping
-# RUNNER_VERSION — published on https://github.com/actions/runner/releases
+# The image is amd64 (x86_64) only: arm64 was dropped (#38).
+# SHA-256 of the x64 runner tarball. Update it when bumping RUNNER_VERSION —
+# published on https://github.com/actions/runner/releases
 ARG RUNNER_SHA256_AMD64=f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599
-ARG RUNNER_SHA256_ARM64=e129f0ffb318df105d5bfe077981e1e064fda500be5e9f115574f490d0e21429
-# No default on purpose: a default value overrides the one BuildKit sets per
-# platform, and arm64 images would get the x64 runner (#20).
+# Set by BuildKit. No default on purpose: a default would hide a build for
+# another platform, which must fail instead (#20).
 ARG TARGETARCH
 # Image variant: full (default) = everything; slim = no Docker CLI and no
 # build-essential (smaller and faster to pull). Released as :X.Y.Z and :X.Y.Z-slim.
@@ -88,14 +87,12 @@ RUN install -m 0755 -d /etc/apt/keyrings \
 # at container start by entrypoint.sh, according to RUNNER_SUDO.
 RUN useradd -m -s /bin/bash runner
 
-# Install the GitHub Actions runner.
-# Map Docker's TARGETARCH (amd64/arm64) → actions/runner naming (x64/arm64)
-# and pick the matching checksum.
+# Install the GitHub Actions runner (x64). Any other TARGETARCH fails the
+# build: the image is amd64 only.
 WORKDIR /home/runner
 RUN case "${TARGETARCH}" in \
         amd64) runner_arch="x64";   runner_sha="${RUNNER_SHA256_AMD64}" ;; \
-        arm64) runner_arch="arm64"; runner_sha="${RUNNER_SHA256_ARM64}" ;; \
-        *)     echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+        *)     echo "Unsupported TARGETARCH: ${TARGETARCH} (the image is amd64 only)" >&2; exit 1 ;; \
     esac \
     && curl -fsSL -o runner.tar.gz \
         "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/actions-runner-linux-${runner_arch}-${RUNNER_VERSION}.tar.gz" \

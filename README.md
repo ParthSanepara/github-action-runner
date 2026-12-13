@@ -4,7 +4,7 @@
 [![Docker Image Size](https://img.shields.io/docker/image-size/parthsanepara/github-action-runner/latest)](https://hub.docker.com/r/parthsanepara/github-action-runner)
 [![Docker Image Version](https://img.shields.io/docker/v/parthsanepara/github-action-runner?sort=semver)](https://hub.docker.com/r/parthsanepara/github-action-runner/tags)
 [![GHCR](https://img.shields.io/badge/ghcr.io-parthsanepara%2Fgithub--action--runner-blue?logo=github)](https://github.com/parthsanepara/github-action-runner/pkgs/container/github-action-runner)
-[![Platforms](https://img.shields.io/badge/platform-linux%2Famd64%20%7C%20linux%2Farm64-lightgrey)](https://hub.docker.com/r/parthsanepara/github-action-runner/tags)
+[![Platforms](https://img.shields.io/badge/platform-linux%2Famd64-lightgrey)](https://hub.docker.com/r/parthsanepara/github-action-runner/tags)
 
 A Docker image that runs as a self-hosted [GitHub Actions runner](https://docs.github.com/en/actions/hosting-your-own-runners) on Linux. Ephemeral by default — the runner picks up one job, exits, and is re-registered on container restart.
 
@@ -13,7 +13,7 @@ Published to:
 - **Docker Hub** — [`parthsanepara/github-action-runner`](https://hub.docker.com/r/parthsanepara/github-action-runner)
 - **GitHub Container Registry** — `ghcr.io/parthsanepara/github-action-runner`
 
-Multi-arch: `linux/amd64`, `linux/arm64`.
+Platform: `linux/amd64` only. arm64 images are no longer built (#38); tags published before this change keep their arm64 images.
 
 ## Quick start (pull from a registry)
 
@@ -304,11 +304,10 @@ docker build -t github-action-runner .
 docker build --build-arg VARIANT=slim -t github-action-runner:slim .   # slim variant
 ```
 
-Multi-arch build:
+On an arm64 machine (e.g. Apple silicon), build the amd64 image explicitly:
 
 ```bash
-docker buildx build --platform linux/amd64,linux/arm64 \
-  -t github-action-runner .
+docker buildx build --platform linux/amd64 -t github-action-runner .
 ```
 
 See [DEPLOYMENT.md](./DEPLOYMENT.md) for the full local-dev workflow and [`.env.example`](./.env.example) for every supported setting.
@@ -317,13 +316,13 @@ See [DEPLOYMENT.md](./DEPLOYMENT.md) for the full local-dev workflow and [`.env.
 
 Releases are cut from `main` only. Merge `develop` into `main` with a PR, then either:
 
-- **push a tag** on `main`: `git checkout main && git pull && git tag v1.2.0 && git push origin v1.2.0`. The version comes from the tag; both registries, both platforms and both variants; `:latest` and `:slim` move only for a final release, never for a pre-release (`v1.2.0-rc1`). A tag on a commit that is not on `main` fails the run; or
-- go to **Actions → Release → Run workflow**, choose `main` and supply a semver version (this also lets you pick registries, platforms and `:latest`).
+- **push a tag** on `main`: `git checkout main && git pull && git tag v1.2.0 && git push origin v1.2.0`. The version comes from the tag; both registries, `linux/amd64`, both variants; `:latest` and `:slim` move only for a final release, never for a pre-release (`v1.2.0-rc1`). A tag on a commit that is not on `main` fails the run; or
+- go to **Actions → Release → Run workflow**, choose `main` and supply a semver version (this also lets you pick registries and `:latest`).
 
 The workflow:
 
 1. scans the image with Trivy, and fails on fixable CRITICAL/HIGH vulnerabilities in OS packages (vulnerabilities in libraries bundled with actions/runner are reported in the run summary; only a runner bump fixes them),
-2. builds and pushes `linux/amd64` + `linux/arm64` of both variants (`X.Y.Z`/`latest` and `X.Y.Z-slim`/`slim`) to both registries with SBOM and provenance attestations,
+2. builds and pushes `linux/amd64` images of both variants (`X.Y.Z`/`latest` and `X.Y.Z-slim`/`slim`) to both registries with SBOM and provenance attestations,
 3. signs the images with cosign,
 4. syncs this README to Docker Hub,
 5. creates the GitHub Release (and the `v<version>` tag, when run by hand),
@@ -354,7 +353,7 @@ When `develop` is stable, it is merged into `main` with a PR, and a release is c
 **Hotfixes:** branch `hotfix/…` from `main`, open the PR against `main`, release from `main` (e.g. `v1.2.1`), then merge the back-merge PR the Release workflow opens, so the fix reaches `develop`.
 
 1. **Open an issue first** for anything non-trivial (new feature, behavior change, base-image bump) — saves rework if the approach needs discussion.
-2. **Branch from `develop` and open the PR against `develop`.** Keep diffs focused; refactors belong in their own PR. CI (lint, amd64 + arm64 build, smoke tests) must pass.
+2. **Branch from `develop` and open the PR against `develop`.** Keep diffs focused; refactors belong in their own PR. CI (lint, amd64 build, smoke tests) must pass.
 3. **Local sanity check** before pushing — the same checks CI runs:
    ```bash
    shellcheck entrypoint.sh docker-job-hook.sh tests/smoke.sh tests/stub/*.sh   # v0.12.0 in CI
@@ -364,6 +363,6 @@ When `develop` is stable, it is merged into `main` with a PR, and a release is c
    docker build --build-arg VARIANT=slim -t github-action-runner:ci-slim . && tests/smoke.sh github-action-runner:ci-slim
    ```
 4. **Update docs** when changing user-visible behavior — `README.md`, `DEPLOYMENT.md`, and `.env.example` should stay in sync.
-5. **Bumping the actions/runner version?** Update `RUNNER_VERSION` *and* both `RUNNER_SHA256_AMD64` / `RUNNER_SHA256_ARM64` in `Dockerfile`. See [Updating the runner version](./DEPLOYMENT.md#updating-the-runner-version) for a one-liner that prints both checksums.
+5. **Bumping the actions/runner version?** Update `RUNNER_VERSION` *and* `RUNNER_SHA256_AMD64` in `Dockerfile`. See [Updating the runner version](./DEPLOYMENT.md#updating-the-runner-version) for a one-liner that prints the checksum.
 
 For bug reports, please include: image tag, `docker version`, host OS, and the full `docker logs` output (redact tokens).
