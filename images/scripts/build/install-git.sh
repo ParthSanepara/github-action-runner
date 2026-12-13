@@ -27,10 +27,10 @@ apt-get update
 # jobs, mounted workspaces), as on hosted runners.
 git config --system --add safe.directory '*'
 
-# github.com's SSH host keys, from GitHub's API over HTTPS rather than
-# ssh-keyscan, so `git clone git@github.com:...` works without a prompt.
-download_with_retry https://api.github.com/meta /tmp/github-meta.json >/dev/null
-jq -r '.ssh_keys[] | "github.com " + .' /tmp/github-meta.json >> /etc/ssh/ssh_known_hosts
-rm -f /tmp/github-meta.json
+# github.com's SSH host keys, pinned in toolset.json (from GitHub's published
+# list, https://api.github.com/meta, checked against the fingerprints in
+# GitHub's docs) rather than ssh-keyscan at build time, so
+# `git clone git@github.com:...` works without a prompt.
+get_toolset_value '.pins.github_ssh_host_keys[] | "github.com " + .' >> /etc/ssh/ssh_known_hosts
 
 git --version
