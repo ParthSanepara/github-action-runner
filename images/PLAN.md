@@ -12,7 +12,7 @@ Working notes for [#38](https://github.com/ParthSanepara/github-action-runner/is
 | G2: g++/gfortran 12–14, Clang 16–18, CMake, Ninja | #44 | Bazel moved to G3a (installed with npm) |
 | G3a: Node 22 + npm tools + Bazelisk, nvm, Python 3.12 + pipx (yamllint, ansible), Ruby 3.2 + fastlane | #45 | See "G3a lessons" |
 | Pin tool versions to the official image's software report; Dependabot ignores `images/locks/` | `feature/pin-official-versions` | See "Version policy" |
-| G3b: Temurin 8/11/17/21/25 (+ tool cache), Ant, Maven, Gradle, Kotlin | `feature/g3b-java` | Built and smoke-tested locally; rebase on the pin PR and set Maven 3.10.2, Gradle 9.9.3, Kotlin 2.4.21 |
+| G3b: Temurin 8/11/17/21/25 (+ tool cache), Ant, Maven, Gradle, Kotlin | `feature/g3b-java` | Stacked on the pin PR; Maven 3.10.2, Gradle 9.9.3, Kotlin 2.4.21 (report versions). `/opt/hostedtoolcache` is now `chown -R runner` after the groups |
 
 ## Next
 

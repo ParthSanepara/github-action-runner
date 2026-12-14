@@ -125,10 +125,30 @@ RUN --mount=type=bind,source=images,target=/imagegeneration \
     done \
     && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /root/.npm /root/.cache
 
+# G3b: Java: Temurin 8/11/17/21/25 (default 17; also in the tool cache for
+# setup-java), Ant, Maven, Gradle, Kotlin. The variables are hosted's; the
+# install script fails if GRADLE_HOME doesn't match the pinned Gradle.
+ENV JAVA_HOME=/usr/lib/jvm/temurin-17-jdk-amd64 \
+    JAVA_HOME_8_X64=/usr/lib/jvm/temurin-8-jdk-amd64 \
+    JAVA_HOME_11_X64=/usr/lib/jvm/temurin-11-jdk-amd64 \
+    JAVA_HOME_17_X64=/usr/lib/jvm/temurin-17-jdk-amd64 \
+    JAVA_HOME_21_X64=/usr/lib/jvm/temurin-21-jdk-amd64 \
+    JAVA_HOME_25_X64=/usr/lib/jvm/temurin-25-jdk-amd64 \
+    ANT_HOME=/usr/share/ant \
+    GRADLE_HOME=/usr/share/gradle-9.9.3
+RUN --mount=type=bind,source=images,target=/imagegeneration \
+    apt-get update \
+    && for script in install-java-tools install-kotlin; do \
+        echo "=== ${script}"; \
+        bash "/imagegeneration/scripts/build/${script}.sh" || exit 1; \
+    done \
+    && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /root/.gradle /root/.m2
+
 # Non-root user the runner executes as. Passwordless sudo is granted (or not)
 # at container start by entrypoint.sh, according to RUNNER_SUDO.
 RUN useradd -m -s /bin/bash runner \
     && install -d -o runner -g runner -m 0775 /opt/hostedtoolcache \
+    && chown -R runner:runner /opt/hostedtoolcache \
     && chown -R runner:runner /opt/pipx /opt/pipx_bin
 
 # Jobs' `npm install -g` goes to ~/.local (lib/node_modules, bin on PATH):

@@ -16,6 +16,7 @@ The Dockerfile runs the scripts in groups, one `RUN` each, so a change rebuilds 
 | G1 | `configure-apt`, `install-apt-packages`, `install-git`, `install-git-lfs`, `install-zstd`, `install-yq`, `configure-system` | The hosted image's ~75 apt packages, Git from the git-core PPA + git-ftp, Git LFS, zstd, yq, apt settings (assume yes, retries), `en_US.UTF-8` |
 | G2 | `install-compilers`, `install-clang`, `install-cmake`, `install-ninja` | g++ and gfortran 12/13/14, Clang/LLVM 16/17/18 (clang, lld, clang-format, clang-tidy; 18 is the default and the only lldb, as on hosted: the lldb packages conflict), CMake (`.cmake.version`, Kitware installer), Ninja |
 | G3a | `install-nodejs`, `install-nvm`, `install-python`, `install-pipx-packages`, `install-ruby` | Node.js 22 (nodejs.org tarball) + the `.node_modules` tools and Bazelisk from `locks/npm` (in `/usr/local/lib/npm-tools`, linked into `/usr/local/bin`), nvm in `~/.nvm`, Python 3.12 + pipx with `.pipx` packages (yamllint, ansible) in `/opt/pipx`, Ruby 3.2 + `.rubygems` (fastlane, multi_json) from `locks/gems.txt` |
+| G3b | `install-java-tools`, `install-kotlin` | Temurin JDK 8/11/17/21/25 from Adoptium's apt repo (key fingerprint checked; default 17, `JAVA_HOME_<v>_X64`, linked into the tool cache as `Java_Temurin-Hotspot_jdk/<version>/x64` for setup-java), Ant (noble), Maven, Gradle, Kotlin (pinned, SHA-256) |
 
 ## Rules for a new script
 
