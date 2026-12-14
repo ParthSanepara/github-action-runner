@@ -298,6 +298,29 @@ jobs:
           fi
           gh release create "v${VERSION}" "${args[@]}"
 
+      # ---- Flavour branch --------------------------------------------------------
+      - name: Update the ubuntu-24.04 branch
+        # ubuntu-24.04 holds the stable releases of this flavour (the golden
+        # image): it points to the newest stable release's commit. Pre-releases
+        # and releases not marked latest leave it alone; it only moves forward
+        # (a non-fast-forward update fails the step instead of rewriting it).
+        if: >-
+          steps.settings.outputs.dry_run != 'true' &&
+          steps.settings.outputs.mark_latest == 'true' &&
+          !contains(steps.settings.outputs.version, '-')
+        env:
+          FLAVOUR_BRANCH: ubuntu-24.04
+        run: |
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${FLAVOUR_BRANCH}" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/heads/${FLAVOUR_BRANCH}" \
+              -f sha="${GITHUB_SHA}" -F force=false >/dev/null
+            echo "${FLAVOUR_BRANCH} moved to v${VERSION} (${GITHUB_SHA})"
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref="refs/heads/${FLAVOUR_BRANCH}" -f sha="${GITHUB_SHA}" >/dev/null
+            echo "${FLAVOUR_BRANCH} created at v${VERSION} (${GITHUB_SHA})"
+          fi
+
       # ---- Back-merge ------------------------------------------------------------
       - name: Open back-merge PR (main → develop)
         # Keeps release-time changes and hotfixes from being lost on develop.

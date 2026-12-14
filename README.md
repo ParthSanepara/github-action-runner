@@ -345,7 +345,8 @@ The workflow:
 3. signs the images with cosign,
 4. syncs this README to Docker Hub,
 5. creates the GitHub Release (and the `v<version>` tag, when run by hand),
-6. opens a PR that merges `main` back into `develop`, so release-time changes and hotfixes are not lost. Merge it with a merge commit.
+6. for a final release that moves `:ubuntu-24.04`, fast-forwards the **`ubuntu-24.04` branch** to the release commit (created on the first one). That branch always holds the newest stable release of this flavour (the Ubuntu 24.04 golden image), so `git checkout ubuntu-24.04` gives you exactly what `:ubuntu-24.04` was built from,
+7. opens a PR that merges `main` back into `develop`, so release-time changes and hotfixes are not lost. Merge it with a merge commit.
 
 Run by hand, it refuses any branch other than `main`, except with **dry run** checked: that builds and scans on any branch and publishes nothing.
 
