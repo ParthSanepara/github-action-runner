@@ -170,6 +170,20 @@ check "G3a: pipx install works as runner (PIPX_HOME owned by runner)" \
 check "G3a: ruby 3.2 with the toolset gems (fastlane, multi_json)" \
     quiet run_in -u runner -e FASTLANE_SKIP_UPDATE_CHECK=1 -e FASTLANE_HIDE_CHANGELOG=1 "${IMAGE}" sh -c 'ruby --version | grep -q "^ruby 3\.2\." && ruby -e "require %q(multi_json)" && fastlane --version'
 
+# Golden image group G3b: Java, Ant, Maven, Gradle, Kotlin.
+read -r -a java_versions <<<"$(jq -r '.java.versions[]' "${toolset}" | tr '\n' ' ')"
+java_default="$(jq -r .java.default "${toolset}")"
+check "G3b: Temurin JDKs ${java_versions[*]} run from JAVA_HOME_<v>_X64; java is ${java_default}" \
+    quiet run_in -u runner "${IMAGE}" bash -c 'set -e; d=$1; shift; for v in "$@"; do h="JAVA_HOME_${v}_X64"; "${!h}/bin/java" -version 2>&1 | grep -qi temurin; done; [ "$JAVA_HOME" = "/usr/lib/jvm/temurin-${d}-jdk-amd64" ]; java -version 2>&1 | grep -q "version \"${d}\."; javac -version' _ "${java_default}" "${java_versions[@]}"
+# shellcheck disable=SC2016  # expands inside the container
+check "G3b: JDKs are in the tool cache for setup-java (Java_Temurin-Hotspot_jdk/<version>/x64)" \
+    quiet run_in -u runner "${IMAGE}" bash -c 'set -e; for v in "$@"; do ls -d /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/"${v}".*/x64/bin/java; ls /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/"${v}".*/x64.complete; done' _ "${java_versions[@]}"
+maven_v="$(jq -r .pins.maven.version "${toolset}")"
+gradle_v="$(jq -r .pins.gradle.version "${toolset}")"
+kotlin_v="$(jq -r .pins.kotlin.version "${toolset}")"
+check "G3b: Maven ${maven_v}, Gradle ${gradle_v}, Kotlin ${kotlin_v}, Ant" \
+    quiet run_in -u runner "${IMAGE}" sh -c "mvn --version | grep -q 'Apache Maven ${maven_v} ' && gradle --version --no-daemon | grep -q '^Gradle ${gradle_v}\$' && kotlin -version 2>&1 | grep -q 'version ${kotlin_v}' && ant -version && [ -d \"\$ANT_HOME\" ] && [ -d \"\$GRADLE_HOME\" ]"
+
 # Hosted-runner environment (#38).
 # shellcheck disable=SC2016  # expands inside the container
 check "env: ImageOS=ubuntu24, ImageVersion set" \
