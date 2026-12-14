@@ -131,6 +131,8 @@ check "G1: git LFS filters, safe.directory and github.com host keys are configur
 # shellcheck disable=SC2016  # expands inside the container
 check "G1: LANG=C.UTF-8, en_US.UTF-8 generated, python is python3" \
     quiet run_in -u runner "${IMAGE}" sh -c '[ "$LANG" = C.UTF-8 ] && locale -a | grep -qix "en_US.utf8" && python --version | grep -q "^Python 3"'
+check "G1: no SSH host keys baked into the image (sshd creates them when started)" \
+    run_in "${IMAGE}" sh -c '! ls /etc/ssh/ssh_host_* 2>/dev/null'
 check "G1: apt assumes yes, as on hosted runners" \
     quiet run_in "${IMAGE}" sh -c 'apt-config dump APT::Get::Assume-Yes | grep -q true'
 
