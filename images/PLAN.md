@@ -17,11 +17,12 @@ Working notes for [#38](https://github.com/ParthSanepara/github-action-runner/is
 | G3c: PHP 8.3 + Composer 2.11.3 + PHPUnit 8.5.57, Rust 1.100.1 (rustup 1.29.3), PowerShell 7.6.10 + Pester/PSScriptAnalyzer/Microsoft.Graph; runner created before G3a; CI frees runner disk | #52 | Az module moved to G5 (cloud); CI 20 min (G3a+ rebuilt), 126 smoke tests |
 | Release **v1.1.0** (G1–G3c) to Docker Hub + GHCR; flavour branch `ubuntu-24.04` (moves to each stable release); SSH host keys removed from the image, releases scan for secrets | #54, #55, #56 | A release dry run found the keys; old `:sha-*` edge images with them to be deleted from GHCR (needs `gh auth refresh -s read:packages,delete:packages`) |
 | G3d: .NET SDKs 8.0.134/206/319/428, 9.0.124/205/321, 10.0.115/204/303/404, 11.0.100 (SHA-512 from releases.json) + nbgv 3.10.94 (nupkg SHA-512, local feed) | #58 | 6.3 GB unpacked; one tarball per SDK instead of `dotnet-install.sh` |
-| CI: per-group layer inputs (`groups` stage, `images/groups.json`, `check-groups.sh`); layer cache on GHCR (`:buildcache`, written by develop only) | `ci/layer-cache-keys` | Before: every group mounted all of `images/`, so any `toolset.json` change rebuilt from G1 (20–26 min per PR) |
+| CI: per-group layer inputs (`groups` stage, `images/groups.json`, `check-groups.sh`); layer cache on GHCR (`:buildcache`, written by develop only) | #59 | Before: every group mounted all of `images/`, so any `toolset.json` change rebuilt from G1 (20–26 min per PR) |
+| G3e: Swift 6.4.3, Julia 1.13.4, GHCup 0.2.6.2 + GHC 9.14.1 + Cabal 3.18.2.0 + Stack 3.11.1, Miniconda 26.9.4 (py314 build) | `feature/g3e-swift-julia-haskell-conda` | +9.1 GB unpacked. Stack is in `~ghcup/bin`, not `/usr/local/bin` (root's PATH must not reach runner-owned files) |
 
 ## Next
 
-1. **G3e**: Swift, Julia, Haskell (ghcup), Miniconda. Then release **v1.2.0** (runtimes complete).
+1. Release **v1.2.0** (runtimes complete: G3a–G3e). Dry run first.
 2. G4 tool cache (Go, Node, Python, PyPy, Ruby in `/opt/hostedtoolcache`), G5 cloud CLIs, G6 browsers, G7 services, G8 Android.
 3. Phases 3–7 of #38 (env parity, clean container per job, Pester tests, CI/release on a builder, docs).
 

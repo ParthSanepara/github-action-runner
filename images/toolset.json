@@ -376,6 +376,31 @@
         "version": "3.10.94",
         "sha512": "66fce7d741f7c615a7379bc5998ca4e98c47d70720b5948b75324064039016bae715863e724f043736f334d1d3b70adf1a25986ae6c8a4a9916de6d3a3599e3d"
       }
+    },
+    "swift": {
+      "version": "6.4.3",
+      "sha256": "9456e95bcbf73849dde44c90e94c6e4f747f72b35f70891eb7ea8562a2aea202",
+      "signed_by": "52BB7E3DE28A71BE22EC05FFEF80A866B47A981F (Swift 6.x Release Signing Key), signature checked when pinned"
+    },
+    "julia": {
+      "version": "1.13.4",
+      "sha256": "cf1658f13b91facccd57d41464d7125a0e48a1d24f49062d71532d04d4ec4130"
+    },
+    "miniconda": {
+      "version": "26.9.4",
+      "installer": "Miniconda3-py314_26.9.4-1-Linux-x86_64.sh",
+      "sha256": "76cf791877078e74410f64e5c2ef7da4e217fd7a433c2c3674c9d9695225c3bb"
+    },
+    "ghcup": {
+      "version": "0.2.6.2",
+      "sha256": "9ed5da5449b48043a0d17e767c05d2ef585e25a639bb934329496c6d2fad9cf8",
+      "metadata_commit": "87af203005b260ee66891efe5ffcc8f1dfd02056",
+      "metadata_sha256": "570f1b50f1ed487d03c125919143481fa736e703baf8bbf463223c45585a3dd3"
+    },
+    "haskell": {
+      "ghc": "9.14.1",
+      "cabal": "3.18.2.0",
+      "stack": "3.11.1"
     }
   }
 }

@@ -20,6 +20,7 @@ The Dockerfile runs the scripts in groups, one `RUN` each. Each group mounts onl
 | G3b | `install-java-tools`, `install-kotlin` | Temurin JDK 8/11/17/21/25 from Adoptium's apt repo (key fingerprint checked; default 17, `JAVA_HOME_<v>_X64`, linked into the tool cache as `Java_Temurin-Hotspot_jdk/<version>/x64` for setup-java), Ant (noble), Maven, Gradle, Kotlin (pinned, SHA-256) |
 | G3c | `install-php`, `install-rust`, `install-powershell` | PHP 8.3 (noble) + the hosted extensions (Xdebug on, pcov off), Composer, PHPUnit; Rust (rustup-init pinned, toolchain = the report's, rustfmt + clippy) in `/usr/share/rust` (`RUSTUP_HOME`/`CARGO_HOME`, owned by runner); PowerShell (.deb, SHA-256) + Pester, PSScriptAnalyzer, Microsoft.Graph at exact versions |
 | G3d | `install-dotnetcore-sdk` | .NET SDKs of the report's feature bands for 8, 9, 10, 11 (tarballs, SHA-512 from Microsoft's `releases.json`) in `/usr/share/dotnet`; .NET tools (`nbgv`) from a local feed of SHA-512-checked `.nupkg`s into `~runner/.dotnet/tools` |
+| G3e | `install-swift`, `install-julia`, `install-haskell`, `install-miniconda` | Swift (SHA-256, signature checked when pinned) in `/usr/share/swift`; Julia in `/usr/local/julia<v>`; GHCup + GHC + Cabal + Stack in `/usr/local/.ghcup` (owned by runner; ghcup reads its metadata at a pinned commit and checks every download against it, no `curl \| sh`); Miniconda (the build that was `latest`, SHA-256) in `/usr/share/miniconda` |
 
 ## Rules for a new script
 

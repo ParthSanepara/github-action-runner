@@ -177,6 +177,20 @@ RUN --mount=type=bind,from=groups,source=/groups/g3d,target=/imagegeneration \
     && bash /imagegeneration/scripts/helpers/run-group.sh \
     && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/*
 
+# G3e: Swift (/usr/share/swift, SWIFT_PATH), Julia (/usr/local/julia<v>),
+# Haskell (GHCup, GHC, Cabal, Stack in /usr/local/.ghcup, owned by runner, its
+# bin on PATH before .NET tools as on hosted), Miniconda (/usr/share/miniconda,
+# CONDA; not on PATH except /usr/bin/conda, as on hosted).
+ENV SWIFT_PATH=/usr/share/swift/usr/bin \
+    CONDA=/usr/share/miniconda \
+    GHCUP_INSTALL_BASE_PREFIX=/usr/local \
+    BOOTSTRAP_HASKELL_NONINTERACTIVE=1 \
+    PATH=/home/runner/.local/bin:/opt/pipx_bin:/usr/share/rust/.cargo/bin:/home/runner/.config/composer/vendor/bin:/usr/local/.ghcup/bin:/home/runner/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+RUN --mount=type=bind,from=groups,source=/groups/g3e,target=/imagegeneration \
+    apt-get update \
+    && bash /imagegeneration/scripts/helpers/run-group.sh \
+    && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+
 # Jobs' `npm install -g` goes to ~/.local (lib/node_modules, bin on PATH):
 # /usr/local stays root-owned because root's PATH includes /usr/local/bin
 # (hosted makes it world-writable instead). Set after the build steps, which
