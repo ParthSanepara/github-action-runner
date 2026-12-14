@@ -213,6 +213,23 @@ check "G3d: dotnet builds and runs a console app as runner (newest SDK); DOTNET_
 # shellcheck disable=SC2016  # expands inside the container
 check "G3d: nbgv ${nbgv_v} on PATH from ~/.dotnet/tools, owned by runner" \
     quiet run_in -u runner "${IMAGE}" bash -c '[ "$(command -v nbgv)" = /home/runner/.dotnet/tools/nbgv ] && nbgv --version | grep -q "^$1+" && [ -O /home/runner/.dotnet/tools ]' _ "${nbgv_v}"
+# Golden image group G3e: Swift, Julia, Haskell, Miniconda.
+swift_v="$(jq -r .pins.swift.version "${toolset}")"
+julia_v="$(jq -r .pins.julia.version "${toolset}")"
+conda_v="$(jq -r .pins.miniconda.version "${toolset}")"
+# shellcheck disable=SC2016  # expands inside the container
+check "G3e: Swift ${swift_v} compiles and runs a program as runner; SWIFT_PATH set" \
+    quiet run_in -u runner "${IMAGE}" bash -c 'set -e; swift --version 2>&1 | grep -q "Swift version $1 "; [ -x "$SWIFT_PATH/swift" ]; d=$(mktemp -d); cd "$d"; echo "print(\"ok\")" > m.swift; swiftc m.swift -o m; [ "$(./m)" = ok ]' _ "${swift_v}"
+check "G3e: Julia ${julia_v} runs" \
+    quiet run_in -u runner "${IMAGE}" bash -c '[ "$(julia --version)" = "julia version $1" ] && [ "$(julia -e "print(1+1)")" = 2 ]' _ "${julia_v}"
+# shellcheck disable=SC2016  # jq variables, not shell
+read -r ghcup_v ghc_v cabal_v stack_v <<<"$(jq -r '.pins | "\(.ghcup.version) \(.haskell.ghc) \(.haskell.cabal) \(.haskell.stack)"' "${toolset}")"
+# shellcheck disable=SC2016  # expands inside the container
+check "G3e: GHCup ${ghcup_v}, GHC ${ghc_v} compiles a program, Cabal ${cabal_v}, Stack ${stack_v}; ~/.ghcup owned by runner" \
+    quiet run_in -u runner "${IMAGE}" bash -c 'set -e; ghcup --version | grep -q " $1$"; [ "$(ghc --numeric-version)" = "$2" ]; [ "$(cabal --numeric-version)" = "$3" ]; [ "$(stack --numeric-version)" = "$4" ]; [ -O "$GHCUP_INSTALL_BASE_PREFIX/.ghcup/bin" ]; d=$(mktemp -d); cd "$d"; echo "main = putStrLn \"ok\"" > a.hs; ghc -v0 a.hs; [ "$(./a)" = ok ]' _ "${ghcup_v}" "${ghc_v}" "${cabal_v}" "${stack_v}"
+# shellcheck disable=SC2016  # expands inside the container
+check "G3e: Miniconda ${conda_v} in \$CONDA, conda on PATH" \
+    quiet run_in -u runner "${IMAGE}" bash -c '[ "$CONDA" = /usr/share/miniconda ] && [ "$(conda --version)" = "conda $1" ] && [ "$(command -v conda)" = /usr/bin/conda ]' _ "${conda_v}"
 # shellcheck disable=SC2016  # expands inside the container
 check "runner owns ~/.nvm, PIPX_HOME and the tool cache (set in the install layers)" \
     quiet run_in -u runner "${IMAGE}" sh -c '[ "$(id -u)" = 1001 ] && [ -O "$NVM_DIR" ] && [ -O "$PIPX_HOME/venvs" ] && [ -O /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk ]'
