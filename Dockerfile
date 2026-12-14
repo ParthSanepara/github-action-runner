@@ -167,6 +167,19 @@ RUN --mount=type=bind,source=images,target=/imagegeneration \
     done \
     && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /root/.cache /root/.local/share/powershell
 
+# G3d: .NET SDKs 8, 9, 10, 11 (the report's feature bands, SHA-512 checked)
+# in /usr/share/dotnet; .NET tools (nbgv) in ~runner/.dotnet/tools, on PATH
+# after Composer's bin as on hosted. Environment as hosted's /etc/environment.
+ENV DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
+    DOTNET_NOLOGO=1 \
+    DOTNET_MULTILEVEL_LOOKUP=0 \
+    PATH=/home/runner/.local/bin:/opt/pipx_bin:/usr/share/rust/.cargo/bin:/home/runner/.config/composer/vendor/bin:/home/runner/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+RUN --mount=type=bind,source=images,target=/imagegeneration \
+    apt-get update \
+    && echo "=== install-dotnetcore-sdk" \
+    && bash /imagegeneration/scripts/build/install-dotnetcore-sdk.sh \
+    && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/*
+
 # Jobs' `npm install -g` goes to ~/.local (lib/node_modules, bin on PATH):
 # /usr/local stays root-owned because root's PATH includes /usr/local/bin
 # (hosted makes it world-writable instead). Set after the build steps, which

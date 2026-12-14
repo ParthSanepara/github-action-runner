@@ -15,12 +15,15 @@ Working notes for [#38](https://github.com/ParthSanepara/github-action-runner/is
 | G3b: Temurin 8/11/17/21/25 (+ tool cache), Ant 1.10.14, Maven 3.10.2, Gradle 9.9.3, Kotlin 2.4.21 | #48 | CI build-and-test ~13 min |
 | CI: docs-only PRs skip the image build; one shared image cache (CI writes, edge/release read); `cache-cleanup.yml` | this PR | See "CI cache" |
 | G3c: PHP 8.3 + Composer 2.11.3 + PHPUnit 8.5.57, Rust 1.100.1 (rustup 1.29.3), PowerShell 7.6.10 + Pester/PSScriptAnalyzer/Microsoft.Graph; runner created before G3a; CI frees runner disk | #52 | Az module moved to G5 (cloud); CI 20 min (G3a+ rebuilt), 126 smoke tests |
+| Release **v1.1.0** (G1–G3c) to Docker Hub + GHCR; flavour branch `ubuntu-24.04` (moves to each stable release); SSH host keys removed from the image, releases scan for secrets | #54, #55, #56 | A release dry run found the keys; old `:sha-*` edge images with them to be deleted from GHCR (needs `gh auth refresh -s read:packages,delete:packages`) |
+| G3d: .NET SDKs 8.0.134/206/319/428, 9.0.124/205/321, 10.0.115/204/303/404, 11.0.100 (SHA-512 from releases.json) + nbgv 3.10.94 (nupkg SHA-512, local feed) | `feature/g3d-dotnet` | 6.3 GB unpacked; one tarball per SDK instead of `dotnet-install.sh` |
 
 ## Next
 
-1. **G3d**: .NET 8–11 (+ `nbgv`), Swift, Julia, Haskell (ghcup), Miniconda. Heaviest (~10+ GB).
-2. G4 tool cache (Go, Node, Python, PyPy, Ruby in `/opt/hostedtoolcache`), G5 cloud CLIs, G6 browsers, G7 services, G8 Android.
-3. Phases 3–7 of #38 (env parity, clean container per job, Pester tests, CI/release on a builder, docs).
+1. **G3e**: Swift, Julia, Haskell (ghcup), Miniconda. Then release **v1.2.0** (runtimes complete).
+2. **Cache**: after G3d the compressed image nears the 10 GB Actions cache; move the build cache to GHCR (`type=registry`) before G4.
+3. G4 tool cache (Go, Node, Python, PyPy, Ruby in `/opt/hostedtoolcache`), G5 cloud CLIs, G6 browsers, G7 services, G8 Android.
+4. Phases 3–7 of #38 (env parity, clean container per job, Pester tests, CI/release on a builder, docs).
 
 **CI capacity (measured in #52, 2026-12-14):** the hosted `ubuntu-24.04` runner has a **145 GB disk, 85 GB free** (118 GB after the "Free disk space" step), not ~14 GB as #38 assumed. A build of G1–G3c used ~33 GB of it. So hosted CI can take G3d and most later groups; the builder decision is no longer urgent for disk. The limits to watch instead:
 - the **10 GB Actions cache**: once the compressed image is bigger, layers get evicted and builds slow down (then: registry cache on GHCR, `type=registry`);
@@ -50,9 +53,14 @@ The repo's Actions cache is capped at 10 GB (it was 9.4 GB on 2026-12-14, mostly
 2. Copy the toolset keys unchanged into `images/toolset.json`; add `pins` for anything upstream takes as "latest", **at the version the software report lists** (see Version policy), with SHA-256 / fingerprint / commit.
 3. Port the script to `images/scripts/build/`: `set -euo pipefail`, helpers, no `curl | bash`, no systemd/snap, nothing job-writable on root's PATH.
 4. Package managers that resolve deps: add a lock in `images/locks/` and a step in `images/locks/update.sh`.
-5. One new `RUN --mount=type=bind,source=images,...` group in the Dockerfile, before `useradd` (so `/etc/skel` content reaches `~runner`).
+5. One new `RUN --mount=type=bind,source=images,...` group in the Dockerfile. `runner` already exists (created before G3a): install per-user content straight into `/home/runner` and `chown` it in the same layer (not `/etc/skel`).
 6. Smoke tests in `tests/smoke.sh`; docs in `images/README.md` (group table) and CLAUDE.md.
 7. Lint with CI's tools (`koalaman/shellcheck:v0.12.0`, `hadolint/hadolint:v2.12.0`), build locally, run `tests/smoke.sh`, then PR to `develop`.
+
+## Releasing
+
+- Gitflow: `develop` → PR into `main` → tag `vX.Y.Z` on `main`. The Release workflow publishes `:X.Y.Z` + `:ubuntu-24.04` (+ deprecated `:latest`), signs, creates the GitHub Release, fast-forwards the **`ubuntu-24.04` branch** (stable releases only) and opens the `main` → `develop` back-merge PR.
+- Before tagging, run the Release workflow by hand with **dry run** on the branch: it builds and runs the blocking scans (OS vulnerabilities, secrets) without publishing. v1.1.0's dry run caught the SSH host keys.
 
 ## G3a lessons
 

@@ -18,6 +18,7 @@ The Dockerfile runs the scripts in groups, one `RUN` each, so a change rebuilds 
 | G3a | `install-nodejs`, `install-nvm`, `install-python`, `install-pipx-packages`, `install-ruby` | Node.js 22 (nodejs.org tarball) + the `.node_modules` tools and Bazelisk from `locks/npm` (in `/usr/local/lib/npm-tools`, linked into `/usr/local/bin`), nvm in `~/.nvm`, Python 3.12 + pipx with `.pipx` packages (yamllint, ansible) in `/opt/pipx`, Ruby 3.2 + `.rubygems` (fastlane, multi_json) from `locks/gems.txt` |
 | G3b | `install-java-tools`, `install-kotlin` | Temurin JDK 8/11/17/21/25 from Adoptium's apt repo (key fingerprint checked; default 17, `JAVA_HOME_<v>_X64`, linked into the tool cache as `Java_Temurin-Hotspot_jdk/<version>/x64` for setup-java), Ant (noble), Maven, Gradle, Kotlin (pinned, SHA-256) |
 | G3c | `install-php`, `install-rust`, `install-powershell` | PHP 8.3 (noble) + the hosted extensions (Xdebug on, pcov off), Composer, PHPUnit; Rust (rustup-init pinned, toolchain = the report's, rustfmt + clippy) in `/usr/share/rust` (`RUSTUP_HOME`/`CARGO_HOME`, owned by runner); PowerShell (.deb, SHA-256) + Pester, PSScriptAnalyzer, Microsoft.Graph at exact versions |
+| G3d | `install-dotnetcore-sdk` | .NET SDKs of the report's feature bands for 8, 9, 10, 11 (tarballs, SHA-512 from Microsoft's `releases.json`) in `/usr/share/dotnet`; .NET tools (`nbgv`) from a local feed of SHA-512-checked `.nupkg`s into `~runner/.dotnet/tools` |
 
 ## Rules for a new script
 

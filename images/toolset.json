@@ -215,6 +215,21 @@
       "name": "PSScriptAnalyzer"
     }
   ],
+  "dotnet": {
+    "versions": [
+      "8.0",
+      "9.0",
+      "10.0",
+      "11.0"
+    ],
+    "tools": [
+      {
+        "name": "nbgv",
+        "test": "nbgv --version",
+        "getversion": "nbgv --version"
+      }
+    ]
+  },
   "pins": {
     "git_lfs": {
       "version": "3.8.1",
@@ -317,6 +332,50 @@
       "note": "from the software report; Pester is versioned in the upstream key. Az (.azureModules) belongs to G5",
       "Microsoft.Graph": "2.41.2",
       "PSScriptAnalyzer": "1.25.0"
+    },
+    "dotnet_sdks": {
+      "8.0.134": {
+        "sha512": "a7e10581123a8fc79bfa807f20cddec4ab1d190b1f7ee64dc690d0358cd3515d33462e54e109b5b9f55f6fbb75d16a54d01d7d35d25465f97765b86c48d79796"
+      },
+      "8.0.206": {
+        "sha512": "d03cbb5ea44a6f4957d7c1fa0f7c19e3df2efcbf569b071082e37ac86776af0729540c3bbddc44668ae2eedcfcb4b098883bb560d26418f1583a558d60c99ef5"
+      },
+      "8.0.319": {
+        "sha512": "38c212b527f36802c896f47bc4f2dfda498511c2d5cc0800d9bddedfad35a10a88c0b5072bb0ab50d05d83be0a571349827a86cc7a7c3dace67d4d96b6f46df0"
+      },
+      "8.0.428": {
+        "sha512": "33212bb99a2bf003973d41106c7e8fe94208a12958ff601d4a476be379403c85a7dc9183a6ec64dfb44ded7102965be09f35add1758e68e9251bae7891d7b7bf"
+      },
+      "9.0.124": {
+        "sha512": "7339a44080e3b99afd461f854860bd36c26ccec5559983c38526e47ea4087a2d3b104546c7c0f1915c71ce8abbfb6d91dad1330be2f5427df2de41af2dd78915"
+      },
+      "9.0.205": {
+        "sha512": "df8e2d95a617051c44a524471137300868d52b523cc41e8f8d31aade968407ae406d5b6e47f484f603be52c0a6e567586f0f9c16ffc25944f3a8f42f88c3c781"
+      },
+      "9.0.321": {
+        "sha512": "612bae8e90be6e69b65b904647b88a28d0d8c4d79ed4b208d9fdfa61ab34be57e6fd018ab46c3897dc08aad203380130e6af3e748f742a09aa11f8f189cab7e8"
+      },
+      "10.0.115": {
+        "sha512": "01bf048cf0495a7ce76be07b9623d385c9d9f172237d0267ded25c31f4b19604d74f1d328d0ee5fe6bcfb23cb20c41fb072c9b84fce6582c20edb1e3d93ea012"
+      },
+      "10.0.204": {
+        "sha512": "54822b15db93c3ea654aa485397126b19753414db38dbaac902d446673077c567a4d7ee3488b5eb6eef0747e9b557f88dcfdc9cce55784c43930e8e0810f58c4"
+      },
+      "10.0.303": {
+        "sha512": "538df11ceb9d86bdda061bab6ede3d1f6d46bb9ba087ae905643f3d456afe982949d1b952bceb305a5d22d2d6e69cc0e5100216ffcc709aaa86e867f2d9cdf9a"
+      },
+      "10.0.404": {
+        "sha512": "577d0eb17fec33d029104c5c63a1ab0accc3e28776274abef2218dbac5af18d2109b5406d26b31d76f5c245215e3ba0926a94c20246c672c41847c9e1eb1dc50"
+      },
+      "11.0.100": {
+        "sha512": "1bec9cca2ec689b1e80245b84f2b53c9441d1aa6daccf2ceb27490768bffa95954fa585bd275def31069d874d543d9ba9e6591fe9ade2dbd9f34ec5c0fd0050c"
+      }
+    },
+    "dotnet_tools": {
+      "nbgv": {
+        "version": "3.10.94",
+        "sha512": "66fce7d741f7c615a7379bc5998ca4e98c47d70720b5948b75324064039016bae715863e724f043736f334d1d3b70adf1a25986ae6c8a4a9916de6d3a3599e3d"
+      }
     }
   }
 }
