@@ -184,6 +184,25 @@ kotlin_v="$(jq -r .pins.kotlin.version "${toolset}")"
 check "G3b: Maven ${maven_v}, Gradle ${gradle_v}, Kotlin ${kotlin_v}, Ant" \
     quiet run_in -u runner "${IMAGE}" sh -c "mvn --version | grep -q 'Apache Maven ${maven_v} ' && gradle --version --no-daemon | grep -q '^Gradle ${gradle_v}\$' && kotlin -version 2>&1 | grep -q 'version ${kotlin_v}' && ant -version && [ -d \"\$ANT_HOME\" ] && [ -d \"\$GRADLE_HOME\" ]"
 
+# Golden image group G3c: PHP, Rust, PowerShell.
+php_v="$(jq -r '.php.versions[0]' "${toolset}")"
+composer_v="$(jq -r .pins.composer.version "${toolset}")"
+phpunit_v="$(jq -r .pins.phpunit.version "${toolset}")"
+check "G3c: PHP ${php_v} (Xdebug on, pcov off), Composer ${composer_v}, PHPUnit ${phpunit_v}" \
+    quiet run_in -u runner "${IMAGE}" sh -c "php --version | grep -q '^PHP ${php_v}\.' && php -m | grep -qx 'Xdebug' && ! php -m | grep -qx pcov && php -m | grep -qx intl && composer --version 2>/dev/null | grep -q ' ${composer_v} ' && phpunit --version | grep -q ' ${phpunit_v} '"
+rust_v="$(jq -r .pins.rust.version "${toolset}")"
+# shellcheck disable=SC2016  # expands inside the container
+check "G3c: Rust ${rust_v} (rustfmt, clippy) builds a crate offline; rustup dirs owned by runner" \
+    quiet run_in -u runner "${IMAGE}" bash -c 'set -e; rustc --version | grep -q "^rustc $1 "; cargo fmt --version; cargo clippy --version; [ -O "$RUSTUP_HOME" ] && [ -O "$CARGO_HOME" ]; d=$(mktemp -d); cd "$d"; cargo new -q --offline t; cd t; cargo build -q --offline; [ "$(./target/debug/t)" = "Hello, world!" ]' _ "${rust_v}"
+pwsh_v="$(jq -r .pins.powershell.version "${toolset}")"
+# shellcheck disable=SC2016  # jq variables, not shell
+read -r -a ps_modules <<<"$(jq -r '.pins.powershell_modules as $p | .powershellModules[] | "\(.name)=\((.versions // [])[0] // $p[.name])"' "${toolset}" | tr '\n' ' ')"
+check "G3c: PowerShell ${pwsh_v} with ${ps_modules[*]}" \
+    quiet run_in -u runner "${IMAGE}" bash -c 'set -e; pwsh --version | grep -qx "PowerShell $1"; shift; for m in "$@"; do pwsh -NoProfile -Command "if (-not (Get-Module -ListAvailable -Name ${m%%=*} | Where-Object Version -eq ${m#*=})) { exit 1 }" || { echo "missing: $m"; exit 1; }; done' _ "${pwsh_v}" "${ps_modules[@]}"
+# shellcheck disable=SC2016  # expands inside the container
+check "runner owns ~/.nvm, PIPX_HOME and the tool cache (set in the install layers)" \
+    quiet run_in -u runner "${IMAGE}" sh -c '[ "$(id -u)" = 1001 ] && [ -O "$NVM_DIR" ] && [ -O "$PIPX_HOME/venvs" ] && [ -O /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk ]'
+
 # Hosted-runner environment (#38).
 # shellcheck disable=SC2016  # expands inside the container
 check "env: ImageOS=ubuntu24, ImageVersion set" \

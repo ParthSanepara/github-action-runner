@@ -17,5 +17,5 @@ CONF
 python3 -m pip install --no-cache-dir --require-hashes --no-deps --ignore-installed \
     -r "${IMAGE_FOLDER:-/imagegeneration}/locks/pip/pipx.txt"
 # PIPX_HOME / PIPX_BIN_DIR (/opt/pipx, /opt/pipx_bin) are set in the Dockerfile.
-install -d "${PIPX_HOME:?}" "${PIPX_BIN_DIR:?}"
+install -d -o runner -g runner "${PIPX_HOME:?}" "${PIPX_BIN_DIR:?}"
 pipx --version

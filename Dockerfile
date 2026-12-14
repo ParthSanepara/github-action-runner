@@ -114,6 +114,14 @@ RUN --mount=type=bind,source=images,target=/imagegeneration \
     done \
     && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/*
 
+# Non-root user the runner executes as (uid 1001: Ubuntu 24.04 has `ubuntu`
+# at 1000). Created before the runtime groups so each one can hand its
+# runner-owned directories to it in the same layer: a chown in a later layer
+# would copy every file again. Passwordless sudo is granted (or not) at
+# container start by entrypoint.sh, according to RUNNER_SUDO.
+RUN useradd -m -s /bin/bash -u 1001 runner \
+    && install -d -o runner -g runner -m 0775 /opt/hostedtoolcache /opt/pipx /opt/pipx_bin
+
 # G3a: runtimes: Node.js 22 + the hosted npm tools and Bazelisk, nvm, Python
 # 3.12 + pipx (yamllint, ansible), Ruby 3.2 + fastlane. Versions and hashes
 # come from images/toolset.json and the lock files in images/locks/.
@@ -144,12 +152,20 @@ RUN --mount=type=bind,source=images,target=/imagegeneration \
     done \
     && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /root/.gradle /root/.m2
 
-# Non-root user the runner executes as. Passwordless sudo is granted (or not)
-# at container start by entrypoint.sh, according to RUNNER_SUDO.
-RUN useradd -m -s /bin/bash runner \
-    && install -d -o runner -g runner -m 0775 /opt/hostedtoolcache \
-    && chown -R runner:runner /opt/hostedtoolcache \
-    && chown -R runner:runner /opt/pipx /opt/pipx_bin
+# G3c: PHP 8.3 (noble) + extensions, Composer, PHPUnit; Rust (rustup, stable
+# pinned, rustfmt + clippy) in /usr/share/rust, owned by runner so jobs can
+# add toolchains; PowerShell 7.6 + Pester, PSScriptAnalyzer, Microsoft.Graph.
+# PATH as on hosted: cargo and Composer's global bin after pipx.
+ENV RUSTUP_HOME=/usr/share/rust/.rustup \
+    CARGO_HOME=/usr/share/rust/.cargo \
+    PATH=/home/runner/.local/bin:/opt/pipx_bin:/usr/share/rust/.cargo/bin:/home/runner/.config/composer/vendor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+RUN --mount=type=bind,source=images,target=/imagegeneration \
+    apt-get update \
+    && for script in install-php install-rust install-powershell; do \
+        echo "=== ${script}"; \
+        bash "/imagegeneration/scripts/build/${script}.sh" || exit 1; \
+    done \
+    && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /root/.cache /root/.local/share/powershell
 
 # Jobs' `npm install -g` goes to ~/.local (lib/node_modules, bin on PATH):
 # /usr/local stays root-owned because root's PATH includes /usr/local/bin

@@ -17,11 +17,13 @@ The Dockerfile runs the scripts in groups, one `RUN` each, so a change rebuilds 
 | G2 | `install-compilers`, `install-clang`, `install-cmake`, `install-ninja` | g++ and gfortran 12/13/14, Clang/LLVM 16/17/18 (clang, lld, clang-format, clang-tidy; 18 is the default and the only lldb, as on hosted: the lldb packages conflict), CMake (`.cmake.version`, Kitware installer), Ninja |
 | G3a | `install-nodejs`, `install-nvm`, `install-python`, `install-pipx-packages`, `install-ruby` | Node.js 22 (nodejs.org tarball) + the `.node_modules` tools and Bazelisk from `locks/npm` (in `/usr/local/lib/npm-tools`, linked into `/usr/local/bin`), nvm in `~/.nvm`, Python 3.12 + pipx with `.pipx` packages (yamllint, ansible) in `/opt/pipx`, Ruby 3.2 + `.rubygems` (fastlane, multi_json) from `locks/gems.txt` |
 | G3b | `install-java-tools`, `install-kotlin` | Temurin JDK 8/11/17/21/25 from Adoptium's apt repo (key fingerprint checked; default 17, `JAVA_HOME_<v>_X64`, linked into the tool cache as `Java_Temurin-Hotspot_jdk/<version>/x64` for setup-java), Ant (noble), Maven, Gradle, Kotlin (pinned, SHA-256) |
+| G3c | `install-php`, `install-rust`, `install-powershell` | PHP 8.3 (noble) + the hosted extensions (Xdebug on, pcov off), Composer, PHPUnit; Rust (rustup-init pinned, toolchain = the report's, rustfmt + clippy) in `/usr/share/rust` (`RUSTUP_HOME`/`CARGO_HOME`, owned by runner); PowerShell (.deb, SHA-256) + Pester, PSScriptAnalyzer, Microsoft.Graph at exact versions |
 
 ## Rules for a new script
 
 - Start with `set -euo pipefail` and source the helpers.
 - Versions come from `toolset.json`, never from "latest" at build time. Every download is checked against a SHA-256 or a signing-key fingerprint stored there, or in a lock file in `locks/` (npm integrity hashes, pip `--require-hashes`, gem SHA-256s).
+- Directories jobs may write (tool cache, pipx, rustup, nvm) are handed to `runner` (uid 1001, created before G3a) **in the layer that installs them**: a `chown -R` in a later layer copies every file again.
 - Nothing a job can write may end up on root's `PATH` (`/usr/local/bin` included): where hosted makes a directory world-writable (npm's global prefix), redirect the job's writes instead (`NPM_CONFIG_PREFIX=~/.local`).
 - No `curl | bash` installers, no systemd, no snap: this is a container build.
 - Add a smoke test in `tests/smoke.sh` that checks the tool runs as `runner` at the pinned version.

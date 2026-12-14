@@ -14,15 +14,15 @@ Working notes for [#38](https://github.com/ParthSanepara/github-action-runner/is
 | Pin tool versions to the official image's software report; Dependabot ignores `images/locks/` | #47 | See "Version policy"; Dependabot's #46 closed |
 | G3b: Temurin 8/11/17/21/25 (+ tool cache), Ant 1.10.14, Maven 3.10.2, Gradle 9.9.3, Kotlin 2.4.21 | #48 | CI build-and-test ~13 min |
 | CI: docs-only PRs skip the image build; one shared image cache (CI writes, edge/release read); `cache-cleanup.yml` | this PR | See "CI cache" |
+| G3c: PHP 8.3 + Composer 2.11.3 + PHPUnit 8.5.57, Rust 1.100.1 (rustup 1.29.3), PowerShell 7.6.10 + Pester/PSScriptAnalyzer/Microsoft.Graph; runner created before G3a; CI frees runner disk | `feature/g3c-php-rust-pwsh` | Az module moved to G5 (cloud) |
 
 ## Next
 
-1. **G3c**: PHP 8.3 (ondrej PPA on hosted) + Composer + PHPUnit, Rust (rustup into `/usr/share/rust`, `CARGO_HOME`/`RUSTUP_HOME`, owned by runner), PowerShell + modules (`pwsh`, `powershellModules`).
-2. **G3d**: .NET 8–11 (+ `nbgv`), Swift, Julia, Haskell (ghcup), Miniconda. Heaviest (~10+ GB).
-3. G4 tool cache (Go, Node, Python, PyPy, Ruby in `/opt/hostedtoolcache`), G5 cloud CLIs, G6 browsers, G7 services, G8 Android.
-4. Phases 3–7 of #38 (env parity, clean container per job, Pester tests, CI/release on a builder, docs).
+1. **G3d**: .NET 8–11 (+ `nbgv`), Swift, Julia, Haskell (ghcup), Miniconda. Heaviest (~10+ GB).
+2. G4 tool cache (Go, Node, Python, PyPy, Ruby in `/opt/hostedtoolcache`), G5 cloud CLIs, G6 browsers, G7 services, G8 Android.
+3. Phases 3–7 of #38 (env parity, clean container per job, Pester tests, CI/release on a builder, docs).
 
-**Blocker before G3c/G3d:** CI builds on hosted `ubuntu-24.04` (~14 GB free disk, gha cache 10 GB). Edge was 1.1 GB compressed after G2; G3a adds roughly 1 GB. Somewhere in G3c–G3d the build will run out of disk. Decide #38's open question (self-hosted `builder-amd64` runner vs GitHub larger runners) and switch `ci.yml` to it (with a registry cache) before then. A stopgap is freeing disk on the hosted runner (remove its preinstalled toolchains in a CI step).
+**Blocker before G3d:** CI builds on hosted `ubuntu-24.04` (gha cache 10 GB). G3c added the stopgap: a "Free disk space" step in ci/edge/release removes the runner's own toolchains and logs `df` before/after. G3d (~10 GB) likely needs more than that: decide #38's open question (self-hosted `builder-amd64` runner vs GitHub larger runners) and switch `ci.yml` to it (with a registry cache).
 
 ## Version policy
 

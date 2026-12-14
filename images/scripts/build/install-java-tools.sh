@@ -37,6 +37,7 @@ for v in $(get_toolset_value '.java.versions[]'); do
     ln -sfn "${jdk}" "${toolcache}/${full}/x64"
     touch "${toolcache}/${full}/x64.complete"
 done
+chown -R runner:runner "${toolcache}"
 update-java-alternatives -s "temurin-${default}-jdk-amd64"
 
 rm -f /etc/apt/sources.list.d/adoptium.list "${key}" /tmp/adoptium.asc

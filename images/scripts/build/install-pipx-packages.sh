@@ -36,3 +36,5 @@ for package in $(get_toolset_value '.pipx[].package'); do
     rm -rf "${wheels}"
 done
 pipx list --short
+# Jobs may `pipx install` (neither directory is on root's PATH).
+chown -R runner:runner "${PIPX_HOME}" "${PIPX_BIN_DIR}"
