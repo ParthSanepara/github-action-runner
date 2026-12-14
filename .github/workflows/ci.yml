@@ -47,8 +47,38 @@ jobs:
             exit 1
           fi
 
+  # Docs-only PRs (Markdown, LICENSE, .env.example) skip the image build. The
+  # workflow still runs, because build-and-test is a required check: a
+  # skipped job counts as passed, a workflow that never ran does not.
+  changes:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read   # list the PR's files
+    outputs:
+      image: ${{ steps.filter.outputs.image }}
+    steps:
+      - id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" != pull_request ]]; then
+            echo "image=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          files=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files" --paginate -q '.[].filename')
+          echo "${files}"
+          if [[ -z "${files}" ]] || grep -qvE '(\.md|^LICENSE|^\.env\.example)$' <<<"${files}"; then
+            echo "image=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "::notice::Only documentation changed: skipping the image build"
+            echo "image=false" >> "${GITHUB_OUTPUT}"
+          fi
+
   build-and-test:
-    needs: lint
+    needs: [lint, changes]
+    if: needs.changes.outputs.image == 'true'
     # One image, amd64 only (#38). Keep this exact name: it is a required check.
     name: build-and-test (amd64)
     runs-on: ubuntu-24.04
@@ -63,6 +93,8 @@ jobs:
           context: .
           load: true
           tags: github-action-runner:ci
+          # The only image cache: edge and release read it (develop is the
+          # default branch, so every ref can). cache-cleanup.yml prunes it.
           cache-from: type=gha,scope=ci-amd64
           cache-to: type=gha,mode=max,scope=ci-amd64
 

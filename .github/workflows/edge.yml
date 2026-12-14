@@ -77,8 +77,9 @@ jobs:
             org.opencontainers.image.title=github-action-runner
             org.opencontainers.image.description=Self-hosted GitHub Actions runner (Ubuntu 24.04), development build from develop
             org.opencontainers.image.licenses=MIT
-          cache-from: type=gha,scope=edge
-          cache-to: type=gha,mode=max,scope=edge
+          # CI just built this commit: reuse its cache, write none (a second
+          # copy of the same layers only fills the repo's 10 GB cache).
+          cache-from: type=gha,scope=ci-amd64
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4

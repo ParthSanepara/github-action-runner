@@ -156,8 +156,9 @@ jobs:
           load: true
           build-args: IMAGE_VERSION=${{ steps.settings.outputs.version }}
           tags: ${{ env.IMAGE_NAME }}:scan
-          cache-from: type=gha,scope=release-full
-          cache-to: type=gha,mode=max,scope=release-full
+          # Read develop's CI cache (the default branch's caches are readable
+          # from main and tags); write none.
+          cache-from: type=gha,scope=ci-amd64
 
       - name: Scan OS packages (blocking)
         # Fails on fixable CRITICAL/HIGH vulnerabilities in Ubuntu packages,
@@ -217,8 +218,7 @@ jobs:
             org.opencontainers.image.title=${{ env.IMAGE_NAME }}
             org.opencontainers.image.description=Self-hosted GitHub Actions runner (Ubuntu 24.04)
             org.opencontainers.image.licenses=MIT
-          cache-from: type=gha,scope=release-full
-          cache-to: type=gha,mode=max,scope=release-full
+          cache-from: type=gha,scope=ci-amd64
 
       - name: Install cosign
         if: steps.settings.outputs.dry_run != 'true'
