@@ -1,0 +1,42 @@
+# Golden image plan: progress and next steps
+
+Working notes for [#38](https://github.com/ParthSanepara/github-action-runner/issues/38) (one amd64 `ubuntu-24.04` image with GitHub-hosted parity), so work can continue from any machine. The issue holds the full plan and the decisions; this file records where we are and what was learned.
+
+## Done
+
+| Step | PR | Notes |
+|---|---|---|
+| Drop arm64, `ubuntu-24.04` naming, remove slim | #39, #40, #41 | |
+| Phase 1: `images/` scripts, toolset, G1 (apt, git, git-lfs, zstd, yq, locales) | #42 | |
+| Hosted env basics: `ImageOS`, `ImageVersion`, tool cache, PATH | #43 | |
+| G2: g++/gfortran 12–14, Clang 16–18, CMake, Ninja | #44 | Bazel moved to G3a (installed with npm) |
+| G3a: Node 22 + npm tools + Bazelisk, nvm, Python 3.12 + pipx (yamllint, ansible), Ruby 3.2 + fastlane | `feature/g3a-runtimes` | See "G3a lessons" |
+
+## Next
+
+1. **G3b**: Java 8/11/17/21/25 (Temurin apt repo, `JAVA_HOME_<v>_X64`, default 17), Maven, Gradle, Ant, Kotlin. Upstream: `install-java-tools.sh`, `install-kotlin.sh`; toolset keys `java`.
+2. **G3c**: PHP 8.3 (ondrej PPA on hosted) + Composer + PHPUnit, Rust (rustup into `/usr/share/rust`, `CARGO_HOME`/`RUSTUP_HOME`, owned by runner), PowerShell + modules (`pwsh`, `powershellModules`).
+3. **G3d**: .NET 8–11 (+ `nbgv`), Swift, Julia, Haskell (ghcup), Miniconda. Heaviest (~10+ GB).
+4. G4 tool cache (Go, Node, Python, PyPy, Ruby in `/opt/hostedtoolcache`), G5 cloud CLIs, G6 browsers, G7 services, G8 Android.
+5. Phases 3–7 of #38 (env parity, clean container per job, Pester tests, CI/release on a builder, docs).
+
+**Blocker before G3c/G3d:** CI builds on hosted `ubuntu-24.04` (~14 GB free disk, gha cache 10 GB). Edge was 1.1 GB compressed after G2; G3a adds roughly 1 GB. Somewhere in G3c–G3d the build will run out of disk. Decide #38's open question (self-hosted `builder-amd64` runner vs GitHub larger runners) and switch `ci.yml` to it (with a registry cache) before then. A stopgap is freeing disk on the hosted runner (remove its preinstalled toolchains in a CI step).
+
+## How a group is done (checklist)
+
+1. Fetch the upstream script(s) and toolset keys at `_source.tag` (`gh api repos/actions/runner-images/contents/images/ubuntu/...?ref=ubuntu24/20261129.29`).
+2. Copy the toolset keys unchanged into `images/toolset.json`; add `pins` (version + SHA-256 / fingerprint / commit) for anything upstream takes as "latest".
+3. Port the script to `images/scripts/build/`: `set -euo pipefail`, helpers, no `curl | bash`, no systemd/snap, nothing job-writable on root's PATH.
+4. Package managers that resolve deps: add a lock in `images/locks/` and a step in `images/locks/update.sh`.
+5. One new `RUN --mount=type=bind,source=images,...` group in the Dockerfile, before `useradd` (so `/etc/skel` content reaches `~runner`).
+6. Smoke tests in `tests/smoke.sh`; docs in `images/README.md` (group table) and CLAUDE.md.
+7. Lint with CI's tools (`koalaman/shellcheck:v0.12.0`, `hadolint/hadolint:v2.12.0`), build locally, run `tests/smoke.sh`, then PR to `develop`.
+
+## G3a lessons
+
+- **npm**: global installs can't use a lockfile, so the tools live in `/usr/local/lib/npm-tools` (`npm ci` from `locks/npm/package-lock.json`) with links in `/usr/local/bin`. Hosted makes `/usr/local` world-writable; we can't (root's PATH has `/usr/local/bin`), so `NPM_CONFIG_PREFIX=/home/runner/.local` sends jobs' `npm install -g` to `~/.local`.
+- **pip/pipx**: `pipx install --pip-args=--require-hashes` fails twice over: pipx reinstalls its shared `pip` unpinned, and pip won't take hashes from `-r` for the spec pipx passes. Fix: build `$PIPX_HOME/shared` ourselves from `locks/pip/pipx-shared.txt`, set `PIPX_DISABLE_SHARED_LIBS_AUTO_UPGRADE=1` for the build, `pip download --require-hashes` each lock into a temp dir and `pipx install --pip-args="--no-index --find-links <dir>"`.
+- **gems**: no hash-checked resolver in noble's RubyGems/Bundler, so `locks/gems.txt` lists the full closure (name, version, SHA-256) and the script installs the `.gem` files with `--ignore-dependencies`. Query the RubyGems API with `?platform=ruby`, otherwise gems that also ship a `java` build get the wrong hash.
+- **`.dockerignore`** has `*.txt`; it only matches the context root, so `images/locks/**/*.txt` still gets in.
+- Local builds: Docker Desktop on a Mac (12 CPUs, 12 GB) builds G1–G3a in ~10 min; BuildKit can die right after Docker Desktop starts, just retry. The image is 7.1 GB uncompressed after G3a.
+- Local smoke tests on macOS: the image checks all pass, but the lifecycle tests need GNU `timeout` (`brew install coreutils`); without it 25 of them fail with `timeout: command not found`. macOS bash 3.2 also needs `${a[@]+"${a[@]}"}` for arrays that may be empty under `set -u`.

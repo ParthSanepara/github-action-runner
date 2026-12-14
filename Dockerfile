@@ -13,7 +13,8 @@ ARG TARGETARCH
 # Environment as on GitHub-hosted runners (#38): a UTF-8 locale, ImageOS (read
 # by setup-* actions), the tool cache at /opt/hostedtoolcache (setup-ruby's
 # prebuilt Rubies embed that path; the directory is created, owned by runner,
-# with the user below), and ~/.local/bin on PATH (pipx, pip --user).
+# with the user below), ~/.local/bin and pipx's /opt/pipx_bin on PATH, nvm in
+# ~/.nvm, and Bazelisk's fallback Bazel version (hosted pins it at build time).
 ENV DEBIAN_FRONTEND=noninteractive \
     RUNNER_ALLOW_RUNASROOT=0 \
     RUNNER_VERSION=${RUNNER_VERSION} \
@@ -22,7 +23,11 @@ ENV DEBIAN_FRONTEND=noninteractive \
     ImageOS=ubuntu24 \
     AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache \
     RUNNER_TOOL_CACHE=/opt/hostedtoolcache \
-    PATH=/home/runner/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    PIPX_HOME=/opt/pipx \
+    PIPX_BIN_DIR=/opt/pipx_bin \
+    NVM_DIR=/home/runner/.nvm \
+    USE_BAZEL_FALLBACK_VERSION=silent:9.3.3 \
+    PATH=/home/runner/.local/bin:/opt/pipx_bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -109,10 +114,28 @@ RUN --mount=type=bind,source=images,target=/imagegeneration \
     done \
     && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/*
 
+# G3a: runtimes: Node.js 22 + the hosted npm tools and Bazelisk, nvm, Python
+# 3.12 + pipx (yamllint, ansible), Ruby 3.2 + fastlane. Versions and hashes
+# come from images/toolset.json and the lock files in images/locks/.
+RUN --mount=type=bind,source=images,target=/imagegeneration \
+    apt-get update \
+    && for script in install-nodejs install-nvm install-python install-pipx-packages install-ruby; do \
+        echo "=== ${script}"; \
+        bash "/imagegeneration/scripts/build/${script}.sh" || exit 1; \
+    done \
+    && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /root/.npm /root/.cache
+
 # Non-root user the runner executes as. Passwordless sudo is granted (or not)
 # at container start by entrypoint.sh, according to RUNNER_SUDO.
 RUN useradd -m -s /bin/bash runner \
-    && install -d -o runner -g runner -m 0775 /opt/hostedtoolcache
+    && install -d -o runner -g runner -m 0775 /opt/hostedtoolcache \
+    && chown -R runner:runner /opt/pipx /opt/pipx_bin
+
+# Jobs' `npm install -g` goes to ~/.local (lib/node_modules, bin on PATH):
+# /usr/local stays root-owned because root's PATH includes /usr/local/bin
+# (hosted makes it world-writable instead). Set after the build steps, which
+# install into /usr/local.
+ENV NPM_CONFIG_PREFIX=/home/runner/.local
 
 # Install the GitHub Actions runner (x64). Any other TARGETARCH fails the
 # build: the image is amd64 only.

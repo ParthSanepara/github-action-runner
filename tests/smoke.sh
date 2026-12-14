@@ -147,6 +147,29 @@ check "G2: clang is Clang ${clang_default}; cmake ${cmake_v}; ninja ${ninja_v}" 
 check "G2: a C++ program builds with cmake + ninja + clang and runs" \
     quiet run_in -u runner "${IMAGE}" bash -c 'd=$(mktemp -d) && cd "$d" && printf "cmake_minimum_required(VERSION 3.20)\nproject(t CXX)\nadd_executable(t t.cpp)\n" > CMakeLists.txt && printf "#include <iostream>\nint main(){std::cout<<\"ok\";}\n" > t.cpp && CXX=clang++ cmake -G Ninja -S . -B b && cmake --build b && [ "$(./b/t)" = ok ]'
 
+# Golden image group G3a: Node.js + npm tools, nvm, Python + pipx, Ruby.
+node_v="$(jq -r .pins.node.version "${toolset}")"
+read -r -a npm_cmds <<<"$(jq -r '.node_modules[].command' "${toolset}" | tr '\n' ' ')"
+check "G3a: node ${node_v}, npm, and the ${#npm_cmds[@]} npm tools run (yarn, tsc, lerna ...)" \
+    quiet run_in -u runner "${IMAGE}" bash -c 'set -e; [ "$(node --version)" = "v$1" ]; npm --version; shift; for c in "$@"; do "$c" --version >/dev/null 2>&1 || { echo "fails: $c"; exit 1; }; done' _ "${node_v}" "${npm_cmds[@]}"
+# shellcheck disable=SC2016  # expands inside the container
+check "G3a: bazel and bazelisk on PATH, fallback Bazel version pinned" \
+    quiet run_in -u runner "${IMAGE}" sh -c 'command -v bazel && command -v bazelisk && case "$USE_BAZEL_FALLBACK_VERSION" in silent:[0-9]*) ;; *) exit 1 ;; esac'
+# shellcheck disable=SC2016  # expands inside the container
+check "G3a: npm install -g goes to ~/.local, /usr/local is not writable by runner" \
+    quiet run_in -u runner "${IMAGE}" sh -c '[ "$(npm config get prefix)" = /home/runner/.local ] && [ ! -w /usr/local/bin ] && [ ! -w /usr/local/lib/node_modules ]'
+nvm_v="$(jq -r .pins.nvm.version "${toolset}")"
+check "G3a: nvm ${nvm_v} in ~/.nvm, loaded by login shells" \
+    quiet run_in -u runner "${IMAGE}" bash -lc "[ \"\$(nvm --version)\" = ${nvm_v} ]"
+pipx_v="$(jq -r .pins.pipx.version "${toolset}")"
+read -r -a pipx_cmds <<<"$(jq -r '.pipx[].cmd' "${toolset}" | tr '\n' ' ')"
+check "G3a: pipx ${pipx_v} and its packages run (${pipx_cmds[*]})" \
+    quiet run_in -u runner "${IMAGE}" bash -c 'set -e; [ "$(pipx --version)" = "$1" ]; shift; for c in "$@"; do "$c" --version; done' _ "${pipx_v}" "${pipx_cmds[@]}"
+check "G3a: pipx install works as runner (PIPX_HOME owned by runner)" \
+    quiet run_in -u runner "${IMAGE}" sh -c '[ -w "$PIPX_HOME" ] && [ -w "$PIPX_BIN_DIR" ]'
+check "G3a: ruby 3.2 with the toolset gems (fastlane, multi_json)" \
+    quiet run_in -u runner -e FASTLANE_SKIP_UPDATE_CHECK=1 -e FASTLANE_HIDE_CHANGELOG=1 "${IMAGE}" sh -c 'ruby --version | grep -q "^ruby 3\.2\." && ruby -e "require %q(multi_json)" && fastlane --version'
+
 # Hosted-runner environment (#38).
 # shellcheck disable=SC2016  # expands inside the container
 check "env: ImageOS=ubuntu24, ImageVersion set" \
@@ -232,10 +255,10 @@ openssl genrsa -out "${keydir}/app.pem" 2048 2>/dev/null
 chmod 644 "${keydir}/app.pem"   # the container's root must read it whatever the host uid
 for lookup in auto 1; do
     c="${PREFIX}-app-${lookup}"
-    install_id=()
+    install_id=()   # expanded as ${a[@]+...}: bash 3.2 (macOS) treats an empty array as unset
     [[ "${lookup}" != auto ]] && install_id=(-e GITHUB_APP_INSTALLATION_ID="${lookup}")
     docker run -d --name "${c}" -v "${keydir}/app.pem:/run/secrets/app.pem:ro" \
-        -e GITHUB_APP_ID=1 -e GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/app.pem "${install_id[@]}" \
+        -e GITHUB_APP_ID=1 -e GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/app.pem ${install_id[@]+"${install_id[@]}"} \
         -e GITHUB_REPOSITORY=octocat/hello-world "${IMAGE}" >/dev/null
     if ! wait_for_log "${c}" "Waiting 60s before exiting" 60; then
         fail "app (installation ${lookup}): 404 is reported and the restart loop is slowed"
