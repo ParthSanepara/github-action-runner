@@ -226,7 +226,7 @@ check "G3e: Julia ${julia_v} runs" \
 read -r ghcup_v ghc_v cabal_v stack_v <<<"$(jq -r '.pins | "\(.ghcup.version) \(.haskell.ghc) \(.haskell.cabal) \(.haskell.stack)"' "${toolset}")"
 # shellcheck disable=SC2016  # expands inside the container
 check "G3e: GHCup ${ghcup_v}, GHC ${ghc_v} compiles a program, Cabal ${cabal_v}, Stack ${stack_v}; ~/.ghcup owned by runner" \
-    quiet run_in -u runner "${IMAGE}" bash -c 'set -e; ghcup --version | grep -q " $1$"; [ "$(ghc --numeric-version)" = "$2" ]; [ "$(cabal --numeric-version)" = "$3" ]; [ "$(stack --numeric-version)" = "$4" ]; [ -O "$GHCUP_INSTALL_BASE_PREFIX/.ghcup/bin" ]; d=$(mktemp -d); cd "$d"; echo "main = putStrLn \"ok\"" > a.hs; ghc -v0 a.hs; [ "$(./a)" = ok ]' _ "${ghcup_v}" "${ghc_v}" "${cabal_v}" "${stack_v}"
+    quiet run_in -u runner "${IMAGE}" bash -c 'set -e; ghcup --version | grep -q " v$1$"; [ "$(ghc --numeric-version)" = "$2" ]; [ "$(cabal --numeric-version)" = "$3" ]; [ "$(stack --numeric-version)" = "$4" ]; [ -O "$GHCUP_INSTALL_BASE_PREFIX/.ghcup/bin" ]; d=$(mktemp -d); cd "$d"; echo "main = putStrLn \"ok\"" > a.hs; ghc -v0 a.hs; [ "$(./a)" = ok ]' _ "${ghcup_v}" "${ghc_v}" "${cabal_v}" "${stack_v}"
 # shellcheck disable=SC2016  # expands inside the container
 check "G3e: Miniconda ${conda_v} in \$CONDA, conda on PATH" \
     quiet run_in -u runner "${IMAGE}" bash -c '[ "$CONDA" = /usr/share/miniconda ] && [ "$(conda --version)" = "conda $1" ] && [ "$(command -v conda)" = /usr/bin/conda ]' _ "${conda_v}"
