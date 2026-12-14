@@ -4,6 +4,7 @@ The image is built to match GitHub's hosted `ubuntu-24.04` image ([#38](https://
 
 - `toolset.json`: what to install. The upstream keys (`apt`, …) are copied unchanged from `images/ubuntu/toolsets/toolset-2404.json` at the tag in `_source.tag`. `pins` is ours: an exact version and SHA-256 (or signing-key fingerprint) for every tool upstream resolves as "latest" at build time.
 - `scripts/helpers/install.sh`: `get_toolset_value`, `download_with_retry`, `verify_sha256`, `check_gpg_fingerprint`.
+- `locks/`: lock files for package managers that resolve dependencies at install time: `npm/package-lock.json` (npm tools), `pip/*.txt` (hashed requirements for pipx and each pipx package), `gems.txt` (gems with SHA-256). `locks/update.sh` regenerates them from `toolset.json` (needs npm, uv and docker).
 - `scripts/build/*.sh`: one script per tool. They run as root during `docker build`, with `images/` bind-mounted at `/imagegeneration`, so nothing here ends up in the image.
 
 ## Layer groups
@@ -14,11 +15,13 @@ The Dockerfile runs the scripts in groups, one `RUN` each, so a change rebuilds 
 |---|---|---|
 | G1 | `configure-apt`, `install-apt-packages`, `install-git`, `install-git-lfs`, `install-zstd`, `install-yq`, `configure-system` | The hosted image's ~75 apt packages, Git from the git-core PPA + git-ftp, Git LFS, zstd, yq, apt settings (assume yes, retries), `en_US.UTF-8` |
 | G2 | `install-compilers`, `install-clang`, `install-cmake`, `install-ninja` | g++ and gfortran 12/13/14, Clang/LLVM 16/17/18 (clang, lld, clang-format, clang-tidy; 18 is the default and the only lldb, as on hosted: the lldb packages conflict), CMake (`.cmake.version`, Kitware installer), Ninja |
+| G3a | `install-nodejs`, `install-nvm`, `install-python`, `install-pipx-packages`, `install-ruby` | Node.js 22 (nodejs.org tarball) + the `.node_modules` tools and Bazelisk from `locks/npm` (in `/usr/local/lib/npm-tools`, linked into `/usr/local/bin`), nvm in `~/.nvm`, Python 3.12 + pipx with `.pipx` packages (yamllint, ansible) in `/opt/pipx`, Ruby 3.2 + `.rubygems` (fastlane, multi_json) from `locks/gems.txt` |
 
 ## Rules for a new script
 
 - Start with `set -euo pipefail` and source the helpers.
-- Versions come from `toolset.json`, never from "latest" at build time. Every download is checked against a SHA-256 or a signing-key fingerprint stored there.
+- Versions come from `toolset.json`, never from "latest" at build time. Every download is checked against a SHA-256 or a signing-key fingerprint stored there, or in a lock file in `locks/` (npm integrity hashes, pip `--require-hashes`, gem SHA-256s).
+- Nothing a job can write may end up on root's `PATH` (`/usr/local/bin` included): where hosted makes a directory world-writable (npm's global prefix), redirect the job's writes instead (`NPM_CONFIG_PREFIX=~/.local`).
 - No `curl | bash` installers, no systemd, no snap: this is a container build.
 - Add a smoke test in `tests/smoke.sh` that checks the tool runs as `runner` at the pinned version.
 - When upstream changes, update `_source.tag`, copy the changed keys, and update `pins`.
