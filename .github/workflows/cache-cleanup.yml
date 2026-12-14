@@ -38,8 +38,10 @@ jobs:
       GH_REPO: ${{ github.repository }}
       MAX_AGE_DAYS: "7"
       PR_NUMBER: ${{ github.event.pull_request.number }}
-      # A develop cache last used this long before the CI run started is from
-      # an older build (a restore during the run updates last_accessed_at).
+      # A develop cache last used before the CI run started is from an older
+      # build: the run restores every layer it needs, which updates
+      # last_accessed_at (60 s of slack for clock skew). Builds can be minutes
+      # apart, so a longer grace keeps the stale layers.
       RUN_STARTED_AT: ${{ github.event.workflow_run.run_started_at }}
     steps:
       - name: Delete stale caches
@@ -55,7 +57,7 @@ jobs:
               jq -r --arg ref "refs/pull/${PR_NUMBER}/merge" '.[] | select(.ref == $ref) | .id' caches.json >> delete.txt
               ;;
             workflow_run)
-              cutoff=$(( $(date -u -d "${RUN_STARTED_AT}" +%s) - 3600 ))
+              cutoff=$(( $(date -u -d "${RUN_STARTED_AT}" +%s) - 60 ))
               jq -r --argjson cutoff "${cutoff}" '.[] | select(.ref == "refs/heads/develop")
                 | select((.lastAccessedAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) < $cutoff) | .id' caches.json >> delete.txt
               ;;
