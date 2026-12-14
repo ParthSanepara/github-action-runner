@@ -27,3 +27,24 @@ updates:
         update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
     commit-message:
       prefix: "deps(docker)"
+
+  # images/locks/ pins the golden image's npm and pip tools to what the
+  # official ubuntu-24.04 image ships at images/toolset.json's _source.tag
+  # (its software report, Ubuntu2404-Readme.md). They move only when that tag
+  # moves (images/locks/update.sh), never on their own: every update is
+  # ignored here, which also stops Dependabot security PRs for these files.
+  # Gems (images/locks/gems.txt) are not in a format Dependabot reads.
+  - package-ecosystem: npm
+    directory: /images/locks/npm
+    target-branch: develop
+    schedule:
+      interval: monthly
+    ignore:
+      - dependency-name: "*"
+  - package-ecosystem: pip
+    directory: /images/locks/pip
+    target-branch: develop
+    schedule:
+      interval: monthly
+    ignore:
+      - dependency-name: "*"

@@ -10,11 +10,13 @@ Working notes for [#38](https://github.com/ParthSanepara/github-action-runner/is
 | Phase 1: `images/` scripts, toolset, G1 (apt, git, git-lfs, zstd, yq, locales) | #42 | |
 | Hosted env basics: `ImageOS`, `ImageVersion`, tool cache, PATH | #43 | |
 | G2: g++/gfortran 12–14, Clang 16–18, CMake, Ninja | #44 | Bazel moved to G3a (installed with npm) |
-| G3a: Node 22 + npm tools + Bazelisk, nvm, Python 3.12 + pipx (yamllint, ansible), Ruby 3.2 + fastlane | `feature/g3a-runtimes` | See "G3a lessons" |
+| G3a: Node 22 + npm tools + Bazelisk, nvm, Python 3.12 + pipx (yamllint, ansible), Ruby 3.2 + fastlane | #45 | See "G3a lessons" |
+| Pin tool versions to the official image's software report; Dependabot ignores `images/locks/` | `feature/pin-official-versions` | See "Version policy" |
+| G3b: Temurin 8/11/17/21/25 (+ tool cache), Ant, Maven, Gradle, Kotlin | `feature/g3b-java` | Built and smoke-tested locally; rebase on the pin PR and set Maven 3.10.2, Gradle 9.9.3, Kotlin 2.4.21 |
 
 ## Next
 
-1. **G3b**: Java 8/11/17/21/25 (Temurin apt repo, `JAVA_HOME_<v>_X64`, default 17), Maven, Gradle, Ant, Kotlin. Upstream: `install-java-tools.sh`, `install-kotlin.sh`; toolset keys `java`.
+1. **G3b**: finish (see Done table), PR, merge.
 2. **G3c**: PHP 8.3 (ondrej PPA on hosted) + Composer + PHPUnit, Rust (rustup into `/usr/share/rust`, `CARGO_HOME`/`RUSTUP_HOME`, owned by runner), PowerShell + modules (`pwsh`, `powershellModules`).
 3. **G3d**: .NET 8–11 (+ `nbgv`), Swift, Julia, Haskell (ghcup), Miniconda. Heaviest (~10+ GB).
 4. G4 tool cache (Go, Node, Python, PyPy, Ruby in `/opt/hostedtoolcache`), G5 cloud CLIs, G6 browsers, G7 services, G8 Android.
@@ -22,10 +24,19 @@ Working notes for [#38](https://github.com/ParthSanepara/github-action-runner/is
 
 **Blocker before G3c/G3d:** CI builds on hosted `ubuntu-24.04` (~14 GB free disk, gha cache 10 GB). Edge was 1.1 GB compressed after G2; G3a adds roughly 1 GB. Somewhere in G3c–G3d the build will run out of disk. Decide #38's open question (self-hosted `builder-amd64` runner vs GitHub larger runners) and switch `ci.yml` to it (with a registry cache) before then. A stopgap is freeing disk on the hosted runner (remove its preinstalled toolchains in a CI step).
 
+## Version policy
+
+The image ships the **same versions as the official hosted image** at `_source.tag` (today `ubuntu24/20261129.29`, the newest x64 release), not the newest upstream releases. The source of truth is that tag's software report, [`images/ubuntu/Ubuntu2404-Readme.md`](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md) (identical on `main` while no newer x64 release exists).
+
+- A tool the report lists: its exact version goes in `toolset.json` `pins` (with a SHA-256 / fingerprint / commit).
+- A package the report doesn't list (npm tools such as typescript, the ansible collections, dependencies): resolved as of `_source.date` (the tag's commit date) by `images/locks/update.sh` (`npm --before`, `uv --exclude-newer`). Gems can't be date-filtered: only fastlane is pinned, its dependencies are the newest compatible ones.
+- apt packages from vendor repos (Temurin, git-core PPA, LLVM) follow the repo, as on hosted.
+- Dependabot ignores `images/locks/` (version and security updates); bumping means moving `_source.tag`, then updating `pins` from the new report and running `update.sh`. That is the Phase 6 "toolset sync" workflow, still to be written.
+
 ## How a group is done (checklist)
 
 1. Fetch the upstream script(s) and toolset keys at `_source.tag` (`gh api repos/actions/runner-images/contents/images/ubuntu/...?ref=ubuntu24/20261129.29`).
-2. Copy the toolset keys unchanged into `images/toolset.json`; add `pins` (version + SHA-256 / fingerprint / commit) for anything upstream takes as "latest".
+2. Copy the toolset keys unchanged into `images/toolset.json`; add `pins` for anything upstream takes as "latest", **at the version the software report lists** (see Version policy), with SHA-256 / fingerprint / commit.
 3. Port the script to `images/scripts/build/`: `set -euo pipefail`, helpers, no `curl | bash`, no systemd/snap, nothing job-writable on root's PATH.
 4. Package managers that resolve deps: add a lock in `images/locks/` and a step in `images/locks/update.sh`.
 5. One new `RUN --mount=type=bind,source=images,...` group in the Dockerfile, before `useradd` (so `/etc/skel` content reaches `~runner`).
