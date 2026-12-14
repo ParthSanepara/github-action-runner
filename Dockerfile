@@ -1,4 +1,18 @@
 # Pinned by digest for reproducible builds; Dependabot proposes digest updates.
+#
+# Inputs of the golden image's layer groups: one directory per group under
+# /groups (its scripts, the helpers, the toolset.json keys it reads, its lock
+# files; see images/groups.json and images/scripts/make-groups.sh). Each
+# group's RUN below mounts only its own directory, and BuildKit keys a mount
+# by its content, so a change to one group (a new pin in toolset.json, say)
+# rebuilds that group and the ones after it, not everything from G1.
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS groups
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get install -y --no-install-recommends jq \
+    && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=bind,source=images,target=/src \
+    bash /src/scripts/make-groups.sh /src /groups
+
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
 ARG RUNNER_VERSION=2.339.0
@@ -89,29 +103,22 @@ RUN install -m 0755 -d /etc/apt/keyrings \
 # ---------------------------------------------------------------------------
 # Golden image layer groups (#38). The scripts and the tool list live in
 # images/ (adapted from actions/runner-images, toolset.json pinned to an
-# upstream release); they are bind-mounted for the build, not copied into the
-# image. One RUN per group, so a change rebuilds only its group and the ones
-# after it.
+# upstream release). Each RUN mounts its group's inputs from the `groups`
+# stage (nothing is copied into the image) and runs its scripts in the order
+# of images/groups.json. A change rebuilds only its group and the ones after.
 # ---------------------------------------------------------------------------
 
 # G1: the hosted image's apt packages, Git (git-core PPA) + git-ftp + Git LFS,
 # zstd, yq, apt settings and locales.
-RUN --mount=type=bind,source=images,target=/imagegeneration \
-    for script in configure-apt install-apt-packages install-git install-git-lfs \
-                  install-zstd install-yq configure-system; do \
-        echo "=== ${script}"; \
-        bash "/imagegeneration/scripts/build/${script}.sh" || exit 1; \
-    done \
+RUN --mount=type=bind,from=groups,source=/groups/g1,target=/imagegeneration \
+    bash /imagegeneration/scripts/helpers/run-group.sh \
     && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/*
 
 # G2: compilers and build tools: g++ and gfortran 12/13/14, Clang/LLVM 16/17/18
 # (18 is the default `clang`), CMake (Kitware installer), Ninja.
-RUN --mount=type=bind,source=images,target=/imagegeneration \
+RUN --mount=type=bind,from=groups,source=/groups/g2,target=/imagegeneration \
     apt-get update \
-    && for script in install-compilers install-clang install-cmake install-ninja; do \
-        echo "=== ${script}"; \
-        bash "/imagegeneration/scripts/build/${script}.sh" || exit 1; \
-    done \
+    && bash /imagegeneration/scripts/helpers/run-group.sh \
     && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/*
 
 # Non-root user the runner executes as (uid 1001: Ubuntu 24.04 has `ubuntu`
@@ -125,12 +132,9 @@ RUN useradd -m -s /bin/bash -u 1001 runner \
 # G3a: runtimes: Node.js 22 + the hosted npm tools and Bazelisk, nvm, Python
 # 3.12 + pipx (yamllint, ansible), Ruby 3.2 + fastlane. Versions and hashes
 # come from images/toolset.json and the lock files in images/locks/.
-RUN --mount=type=bind,source=images,target=/imagegeneration \
+RUN --mount=type=bind,from=groups,source=/groups/g3a,target=/imagegeneration \
     apt-get update \
-    && for script in install-nodejs install-nvm install-python install-pipx-packages install-ruby; do \
-        echo "=== ${script}"; \
-        bash "/imagegeneration/scripts/build/${script}.sh" || exit 1; \
-    done \
+    && bash /imagegeneration/scripts/helpers/run-group.sh \
     && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /root/.npm /root/.cache
 
 # G3b: Java: Temurin 8/11/17/21/25 (default 17; also in the tool cache for
@@ -144,12 +148,9 @@ ENV JAVA_HOME=/usr/lib/jvm/temurin-17-jdk-amd64 \
     JAVA_HOME_25_X64=/usr/lib/jvm/temurin-25-jdk-amd64 \
     ANT_HOME=/usr/share/ant \
     GRADLE_HOME=/usr/share/gradle-9.9.3
-RUN --mount=type=bind,source=images,target=/imagegeneration \
+RUN --mount=type=bind,from=groups,source=/groups/g3b,target=/imagegeneration \
     apt-get update \
-    && for script in install-java-tools install-kotlin; do \
-        echo "=== ${script}"; \
-        bash "/imagegeneration/scripts/build/${script}.sh" || exit 1; \
-    done \
+    && bash /imagegeneration/scripts/helpers/run-group.sh \
     && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /root/.gradle /root/.m2
 
 # G3c: PHP 8.3 (noble) + extensions, Composer, PHPUnit; Rust (rustup, stable
@@ -159,12 +160,9 @@ RUN --mount=type=bind,source=images,target=/imagegeneration \
 ENV RUSTUP_HOME=/usr/share/rust/.rustup \
     CARGO_HOME=/usr/share/rust/.cargo \
     PATH=/home/runner/.local/bin:/opt/pipx_bin:/usr/share/rust/.cargo/bin:/home/runner/.config/composer/vendor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-RUN --mount=type=bind,source=images,target=/imagegeneration \
+RUN --mount=type=bind,from=groups,source=/groups/g3c,target=/imagegeneration \
     apt-get update \
-    && for script in install-php install-rust install-powershell; do \
-        echo "=== ${script}"; \
-        bash "/imagegeneration/scripts/build/${script}.sh" || exit 1; \
-    done \
+    && bash /imagegeneration/scripts/helpers/run-group.sh \
     && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /root/.cache /root/.local/share/powershell
 
 # G3d: .NET SDKs 8, 9, 10, 11 (the report's feature bands, SHA-512 checked)
@@ -174,10 +172,9 @@ ENV DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
     DOTNET_NOLOGO=1 \
     DOTNET_MULTILEVEL_LOOKUP=0 \
     PATH=/home/runner/.local/bin:/opt/pipx_bin:/usr/share/rust/.cargo/bin:/home/runner/.config/composer/vendor/bin:/home/runner/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-RUN --mount=type=bind,source=images,target=/imagegeneration \
+RUN --mount=type=bind,from=groups,source=/groups/g3d,target=/imagegeneration \
     apt-get update \
-    && echo "=== install-dotnetcore-sdk" \
-    && bash /imagegeneration/scripts/build/install-dotnetcore-sdk.sh \
+    && bash /imagegeneration/scripts/helpers/run-group.sh \
     && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/*
 
 # Jobs' `npm install -g` goes to ~/.local (lib/node_modules, bin on PATH):

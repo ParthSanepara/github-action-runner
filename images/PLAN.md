@@ -16,14 +16,14 @@ Working notes for [#38](https://github.com/ParthSanepara/github-action-runner/is
 | CI: docs-only PRs skip the image build; one shared image cache (CI writes, edge/release read); `cache-cleanup.yml` | this PR | See "CI cache" |
 | G3c: PHP 8.3 + Composer 2.11.3 + PHPUnit 8.5.57, Rust 1.100.1 (rustup 1.29.3), PowerShell 7.6.10 + Pester/PSScriptAnalyzer/Microsoft.Graph; runner created before G3a; CI frees runner disk | #52 | Az module moved to G5 (cloud); CI 20 min (G3a+ rebuilt), 126 smoke tests |
 | Release **v1.1.0** (G1–G3c) to Docker Hub + GHCR; flavour branch `ubuntu-24.04` (moves to each stable release); SSH host keys removed from the image, releases scan for secrets | #54, #55, #56 | A release dry run found the keys; old `:sha-*` edge images with them to be deleted from GHCR (needs `gh auth refresh -s read:packages,delete:packages`) |
-| G3d: .NET SDKs 8.0.134/206/319/428, 9.0.124/205/321, 10.0.115/204/303/404, 11.0.100 (SHA-512 from releases.json) + nbgv 3.10.94 (nupkg SHA-512, local feed) | `feature/g3d-dotnet` | 6.3 GB unpacked; one tarball per SDK instead of `dotnet-install.sh` |
+| G3d: .NET SDKs 8.0.134/206/319/428, 9.0.124/205/321, 10.0.115/204/303/404, 11.0.100 (SHA-512 from releases.json) + nbgv 3.10.94 (nupkg SHA-512, local feed) | #58 | 6.3 GB unpacked; one tarball per SDK instead of `dotnet-install.sh` |
+| CI: per-group layer inputs (`groups` stage, `images/groups.json`, `check-groups.sh`); layer cache on GHCR (`:buildcache`, written by develop only) | `ci/layer-cache-keys` | Before: every group mounted all of `images/`, so any `toolset.json` change rebuilt from G1 (20–26 min per PR) |
 
 ## Next
 
 1. **G3e**: Swift, Julia, Haskell (ghcup), Miniconda. Then release **v1.2.0** (runtimes complete).
-2. **Cache**: after G3d the compressed image nears the 10 GB Actions cache; move the build cache to GHCR (`type=registry`) before G4.
-3. G4 tool cache (Go, Node, Python, PyPy, Ruby in `/opt/hostedtoolcache`), G5 cloud CLIs, G6 browsers, G7 services, G8 Android.
-4. Phases 3–7 of #38 (env parity, clean container per job, Pester tests, CI/release on a builder, docs).
+2. G4 tool cache (Go, Node, Python, PyPy, Ruby in `/opt/hostedtoolcache`), G5 cloud CLIs, G6 browsers, G7 services, G8 Android.
+3. Phases 3–7 of #38 (env parity, clean container per job, Pester tests, CI/release on a builder, docs).
 
 **CI capacity (measured in #52, 2026-12-14):** the hosted `ubuntu-24.04` runner has a **145 GB disk, 85 GB free** (118 GB after the "Free disk space" step), not ~14 GB as #38 assumed. A build of G1–G3c used ~33 GB of it. So hosted CI can take G3d and most later groups; the builder decision is no longer urgent for disk. The limits to watch instead:
 - the **10 GB Actions cache**: once the compressed image is bigger, layers get evicted and builds slow down (then: registry cache on GHCR, `type=registry`);
@@ -41,10 +41,10 @@ The image ships the **same versions as the official hosted image** at `_source.t
 
 ## CI cache
 
-The repo's Actions cache is capped at 10 GB (it was 9.4 GB on 2026-12-14, mostly closed PRs' layers and a duplicate edge copy).
-
-- Only CI writes image layers (`scope=ci-amd64`); edge and release read them (`develop` is the default branch, so `main` and tags can) and write nothing.
-- `cache-cleanup.yml` deletes a PR's caches when it closes, and `develop`'s caches the latest successful build didn't touch. Daily, it deletes closed PRs' and deleted branches' leftovers and anything unused for 7 days. Run it by hand from the Actions tab when needed.
+- **Layer inputs per group:** the Dockerfile's `groups` stage builds `/groups/<g>` from `images/groups.json` (scripts in run order, helpers, a `toolset.json` slice with only the group's keys, its lock files); each group's RUN mounts only its directory. BuildKit keys a mount by content, so a change rebuilds only its group and the later ones. A new script, key or lock file must be listed in `groups.json`; `images/scripts/check-groups.sh` (CI lint) fails otherwise. (Before this, every group mounted all of `images/`, and any `toolset.json` edit rebuilt from G1.)
+- **Layer cache on GHCR:** `ghcr.io/parthsanepara/github-action-runner:buildcache` (`type=registry`, `mode=max`, in the public package, whose storage is free; a private cache package would count against the 500 MB private quota). Only CI on pushes to `develop` writes it; PRs, edge and release read it, so a PR branch can't put layers into a release. Forks' PRs build without it.
+- Each develop build re-tags `:buildcache`, leaving the old cache manifest untagged in the package; deleting untagged versions periodically is still to do (needs `delete:packages`).
+- The Actions cache (10 GB) is no longer used for layers; `cache-cleanup.yml` still removes PR/branch leftovers.
 - PRs that change only `*.md`, `LICENSE` or `.env.example` skip `build-and-test` (it reports as skipped, which satisfies the required check).
 
 ## How a group is done (checklist)
@@ -53,7 +53,7 @@ The repo's Actions cache is capped at 10 GB (it was 9.4 GB on 2026-12-14, mostly
 2. Copy the toolset keys unchanged into `images/toolset.json`; add `pins` for anything upstream takes as "latest", **at the version the software report lists** (see Version policy), with SHA-256 / fingerprint / commit.
 3. Port the script to `images/scripts/build/`: `set -euo pipefail`, helpers, no `curl | bash`, no systemd/snap, nothing job-writable on root's PATH.
 4. Package managers that resolve deps: add a lock in `images/locks/` and a step in `images/locks/update.sh`.
-5. One new `RUN --mount=type=bind,source=images,...` group in the Dockerfile. `runner` already exists (created before G3a): install per-user content straight into `/home/runner` and `chown` it in the same layer (not `/etc/skel`).
+5. A new entry in `images/groups.json` (scripts, keys, files) and one new `RUN --mount=type=bind,from=groups,source=/groups/<g>,target=/imagegeneration` group in the Dockerfile running `scripts/helpers/run-group.sh`; check with `images/scripts/check-groups.sh`. `runner` already exists (created before G3a): install per-user content straight into `/home/runner` and `chown` it in the same layer (not `/etc/skel`).
 6. Smoke tests in `tests/smoke.sh`; docs in `images/README.md` (group table) and CLAUDE.md.
 7. Lint with CI's tools (`koalaman/shellcheck:v0.12.0`, `hadolint/hadolint:v2.12.0`), build locally, run `tests/smoke.sh`, then PR to `develop`.
 

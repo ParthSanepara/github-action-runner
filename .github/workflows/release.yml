@@ -160,6 +160,13 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       # ---- Vulnerability scan (amd64 image, loaded locally) -------------------
+      - name: Login to GitHub Container Registry (build cache)
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Build image for scanning
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -168,9 +175,8 @@ jobs:
           load: true
           build-args: IMAGE_VERSION=${{ steps.settings.outputs.version }}
           tags: ${{ env.IMAGE_NAME }}:scan
-          # Read develop's CI cache (the default branch's caches are readable
-          # from main and tags); write none.
-          cache-from: type=gha,scope=ci-amd64
+          # Read the layer cache develop's CI writes; write none.
+          cache-from: type=registry,ref=ghcr.io/parthsanepara/github-action-runner:buildcache
 
       - name: Scan OS packages (blocking)
         # Fails on fixable CRITICAL/HIGH vulnerabilities in Ubuntu packages,
@@ -242,7 +248,7 @@ jobs:
             org.opencontainers.image.title=${{ env.IMAGE_NAME }}
             org.opencontainers.image.description=Self-hosted GitHub Actions runner (Ubuntu 24.04)
             org.opencontainers.image.licenses=MIT
-          cache-from: type=gha,scope=ci-amd64
+          cache-from: type=registry,ref=ghcr.io/parthsanepara/github-action-runner:buildcache
 
       - name: Install cosign
         if: steps.settings.outputs.dry_run != 'true'
