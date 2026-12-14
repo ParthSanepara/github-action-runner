@@ -11,16 +11,16 @@ Working notes for [#38](https://github.com/ParthSanepara/github-action-runner/is
 | Hosted env basics: `ImageOS`, `ImageVersion`, tool cache, PATH | #43 | |
 | G2: g++/gfortran 12–14, Clang 16–18, CMake, Ninja | #44 | Bazel moved to G3a (installed with npm) |
 | G3a: Node 22 + npm tools + Bazelisk, nvm, Python 3.12 + pipx (yamllint, ansible), Ruby 3.2 + fastlane | #45 | See "G3a lessons" |
-| Pin tool versions to the official image's software report; Dependabot ignores `images/locks/` | `feature/pin-official-versions` | See "Version policy" |
-| G3b: Temurin 8/11/17/21/25 (+ tool cache), Ant, Maven, Gradle, Kotlin | `feature/g3b-java` | Stacked on the pin PR; Maven 3.10.2, Gradle 9.9.3, Kotlin 2.4.21 (report versions). `/opt/hostedtoolcache` is now `chown -R runner` after the groups |
+| Pin tool versions to the official image's software report; Dependabot ignores `images/locks/` | #47 | See "Version policy"; Dependabot's #46 closed |
+| G3b: Temurin 8/11/17/21/25 (+ tool cache), Ant 1.10.14, Maven 3.10.2, Gradle 9.9.3, Kotlin 2.4.21 | #48 | CI build-and-test ~13 min |
+| CI: docs-only PRs skip the image build; one shared image cache (CI writes, edge/release read); `cache-cleanup.yml` | this PR | See "CI cache" |
 
 ## Next
 
-1. **G3b**: finish (see Done table), PR, merge.
-2. **G3c**: PHP 8.3 (ondrej PPA on hosted) + Composer + PHPUnit, Rust (rustup into `/usr/share/rust`, `CARGO_HOME`/`RUSTUP_HOME`, owned by runner), PowerShell + modules (`pwsh`, `powershellModules`).
-3. **G3d**: .NET 8–11 (+ `nbgv`), Swift, Julia, Haskell (ghcup), Miniconda. Heaviest (~10+ GB).
-4. G4 tool cache (Go, Node, Python, PyPy, Ruby in `/opt/hostedtoolcache`), G5 cloud CLIs, G6 browsers, G7 services, G8 Android.
-5. Phases 3–7 of #38 (env parity, clean container per job, Pester tests, CI/release on a builder, docs).
+1. **G3c**: PHP 8.3 (ondrej PPA on hosted) + Composer + PHPUnit, Rust (rustup into `/usr/share/rust`, `CARGO_HOME`/`RUSTUP_HOME`, owned by runner), PowerShell + modules (`pwsh`, `powershellModules`).
+2. **G3d**: .NET 8–11 (+ `nbgv`), Swift, Julia, Haskell (ghcup), Miniconda. Heaviest (~10+ GB).
+3. G4 tool cache (Go, Node, Python, PyPy, Ruby in `/opt/hostedtoolcache`), G5 cloud CLIs, G6 browsers, G7 services, G8 Android.
+4. Phases 3–7 of #38 (env parity, clean container per job, Pester tests, CI/release on a builder, docs).
 
 **Blocker before G3c/G3d:** CI builds on hosted `ubuntu-24.04` (~14 GB free disk, gha cache 10 GB). Edge was 1.1 GB compressed after G2; G3a adds roughly 1 GB. Somewhere in G3c–G3d the build will run out of disk. Decide #38's open question (self-hosted `builder-amd64` runner vs GitHub larger runners) and switch `ci.yml` to it (with a registry cache) before then. A stopgap is freeing disk on the hosted runner (remove its preinstalled toolchains in a CI step).
 
@@ -32,6 +32,14 @@ The image ships the **same versions as the official hosted image** at `_source.t
 - A package the report doesn't list (npm tools such as typescript, the ansible collections, dependencies): resolved as of `_source.date` (the tag's commit date) by `images/locks/update.sh` (`npm --before`, `uv --exclude-newer`). Gems can't be date-filtered: only fastlane is pinned, its dependencies are the newest compatible ones.
 - apt packages from vendor repos (Temurin, git-core PPA, LLVM) follow the repo, as on hosted.
 - Dependabot ignores `images/locks/` (version and security updates); bumping means moving `_source.tag`, then updating `pins` from the new report and running `update.sh`. That is the Phase 6 "toolset sync" workflow, still to be written.
+
+## CI cache
+
+The repo's Actions cache is capped at 10 GB (it was 9.4 GB on 2026-12-14, mostly closed PRs' layers and a duplicate edge copy).
+
+- Only CI writes image layers (`scope=ci-amd64`); edge and release read them (`develop` is the default branch, so `main` and tags can) and write nothing.
+- `cache-cleanup.yml` deletes a PR's caches when it closes, and `develop`'s caches the latest successful build didn't touch. Daily, it deletes closed PRs' and deleted branches' leftovers and anything unused for 7 days. Run it by hand from the Actions tab when needed.
+- PRs that change only `*.md`, `LICENSE` or `.env.example` skip `build-and-test` (it reports as skipped, which satisfies the required check).
 
 ## How a group is done (checklist)
 
@@ -49,5 +57,6 @@ The image ships the **same versions as the official hosted image** at `_source.t
 - **pip/pipx**: `pipx install --pip-args=--require-hashes` fails twice over: pipx reinstalls its shared `pip` unpinned, and pip won't take hashes from `-r` for the spec pipx passes. Fix: build `$PIPX_HOME/shared` ourselves from `locks/pip/pipx-shared.txt`, set `PIPX_DISABLE_SHARED_LIBS_AUTO_UPGRADE=1` for the build, `pip download --require-hashes` each lock into a temp dir and `pipx install --pip-args="--no-index --find-links <dir>"`.
 - **gems**: no hash-checked resolver in noble's RubyGems/Bundler, so `locks/gems.txt` lists the full closure (name, version, SHA-256) and the script installs the `.gem` files with `--ignore-dependencies`. Query the RubyGems API with `?platform=ruby`, otherwise gems that also ship a `java` build get the wrong hash.
 - **`.dockerignore`** has `*.txt`; it only matches the context root, so `images/locks/**/*.txt` still gets in.
+- **Local disk:** each local test tag of the image is 7–10 GB in Docker Desktop's disk, plus build cache. Three tags plus cache filled the Mac's disk (Docker Desktop crashed, and no command could run). After testing, run `docker image rm <tag>; docker builder prune -af; docker image prune -f`, keep one test tag at a time, and rely on CI (it runs the full smoke tests) for the final check.
 - Local builds: Docker Desktop on a Mac (12 CPUs, 12 GB) builds G1–G3a in ~10 min; BuildKit can die right after Docker Desktop starts, just retry. The image is 7.1 GB uncompressed after G3a.
 - Local smoke tests on macOS: the image checks all pass, but the lifecycle tests need GNU `timeout` (`brew install coreutils`); without it 25 of them fail with `timeout: command not found`. macOS bash 3.2 also needs `${a[@]+"${a[@]}"}` for arrays that may be empty under `set -u`.
