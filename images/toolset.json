@@ -193,6 +193,28 @@
     ],
     "maven": "3"
   },
+  "php": {
+    "versions": [
+      "8.3"
+    ]
+  },
+  "pwsh": {
+    "version": "7.6"
+  },
+  "powershellModules": [
+    {
+      "name": "Microsoft.Graph"
+    },
+    {
+      "name": "Pester",
+      "versions": [
+        "5.9.0"
+      ]
+    },
+    {
+      "name": "PSScriptAnalyzer"
+    }
+  ],
   "pins": {
     "git_lfs": {
       "version": "3.8.1",
@@ -270,6 +292,31 @@
     "kotlin": {
       "version": "2.4.21",
       "sha256": "7cc140e76daf416a0424a5557f99afd7ca89ebd463ea1101261e3e01c33e75cd"
+    },
+    "composer": {
+      "version": "2.11.3",
+      "sha256": "04f8b003da4e3a2459056591fbfebd02b4dc3e5adeb158616b90cf55a65113ec"
+    },
+    "phpunit": {
+      "version": "8.5.57",
+      "sha256": "f9bf6e8b61bb6eaafe76412da64874421451f568a5a19cd768c32141dcbc7515",
+      "note": "PHAR GPG signature checked when pinned (Sebastian Bergmann, D8406D0D82947747293778314AA394086372C20A)"
+    },
+    "rustup": {
+      "version": "1.29.3",
+      "sha256": "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
+    },
+    "rust": {
+      "version": "1.100.1"
+    },
+    "powershell": {
+      "version": "7.6.10",
+      "sha256": "81a5a944702b116ea74c88b01ba5f1f46b1cd7c42c36d85e1bae90de1230b4d1"
+    },
+    "powershell_modules": {
+      "note": "from the software report; Pester is versioned in the upstream key. Az (.azureModules) belongs to G5",
+      "Microsoft.Graph": "2.41.2",
+      "PSScriptAnalyzer": "1.25.0"
     }
   }
 }
