@@ -28,7 +28,12 @@ jobs:
 
       - name: shellcheck
         # Pinned so CI and local runs agree (the runner's apt shellcheck is older).
-        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.12.0 -x entrypoint.sh docker-job-hook.sh tests/smoke.sh tests/stub/*.sh images/scripts/*/*.sh images/locks/update.sh
+        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.12.0 -x entrypoint.sh docker-job-hook.sh tests/smoke.sh tests/stub/*.sh images/scripts/*.sh images/scripts/*/*.sh images/locks/update.sh
+
+      - name: Layer groups match the scripts
+        # Each Dockerfile group gets only the toolset keys and files listed
+        # in images/groups.json; fail if a script reads anything else.
+        run: images/scripts/check-groups.sh
 
       - name: hadolint
         run: |
@@ -82,6 +87,12 @@ jobs:
     # One image, amd64 only (#38). Keep this exact name: it is a required check.
     name: build-and-test (amd64)
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write   # pushes to develop write the build cache to ghcr.io
+    env:
+      # Pushes to develop write the layer cache; everything else only reads it.
+      WRITE_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -99,16 +110,27 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      - name: Login to GitHub Container Registry (build cache)
+        # Forks' PRs get no token for it; they build without the cache.
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Build image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           load: true
           tags: github-action-runner:ci
-          # The only image cache: edge and release read it (develop is the
-          # default branch, so every ref can). cache-cleanup.yml prunes it.
-          cache-from: type=gha,scope=ci-amd64
-          cache-to: type=gha,mode=max,scope=ci-amd64
+          # The layer cache is ghcr.io/parthsanepara/github-action-runner:buildcache (the public
+          # package: its storage is free, and the gha cache's 10 GB was too
+          # small for the image). Only pushes to develop write it, so a PR
+          # branch can never put layers into what edge and release build from.
+          cache-from: type=registry,ref=ghcr.io/parthsanepara/github-action-runner:buildcache
+          cache-to: ${{ env.WRITE_CACHE == 'true' && 'type=registry,ref=ghcr.io/parthsanepara/github-action-runner:buildcache,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true' || '' }}
 
       - name: Smoke tests
         run: tests/smoke.sh github-action-runner:ci

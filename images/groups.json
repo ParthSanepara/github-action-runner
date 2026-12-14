@@ -1,0 +1,33 @@
+{
+  "_comment": "One entry per Dockerfile layer group. make-groups.sh builds /groups/<name> from it: the group's scripts (run in this order), the helpers, a toolset.json with only `keys` (top-level keys or pins.<name>), and `files` (paths under images/). A group's layer is rebuilt only when that directory changes. check-groups.sh (CI lint) fails if a script reads a toolset key its group does not list.",
+  "g1": {
+    "scripts": ["configure-apt", "install-apt-packages", "install-git", "install-git-lfs", "install-zstd", "install-yq", "configure-system"],
+    "keys": ["apt", "pins.apt_substitutes", "pins.git_core_ppa", "pins.github_ssh_host_keys", "pins.git_lfs", "pins.zstd", "pins.yq"],
+    "files": []
+  },
+  "g2": {
+    "scripts": ["install-compilers", "install-clang", "install-cmake", "install-ninja"],
+    "keys": ["gcc", "gfortran", "clang", "cmake", "pins.cmake", "pins.ninja"],
+    "files": []
+  },
+  "g3a": {
+    "scripts": ["install-nodejs", "install-nvm", "install-python", "install-pipx-packages", "install-ruby"],
+    "keys": ["node", "node_modules", "pins.node", "pins.nvm", "pipx", "rubygems"],
+    "files": ["locks/npm/package.json", "locks/npm/package-lock.json", "locks/pip", "locks/gems.txt"]
+  },
+  "g3b": {
+    "scripts": ["install-java-tools", "install-kotlin"],
+    "keys": ["java", "pins.adoptium", "pins.maven", "pins.gradle", "pins.kotlin"],
+    "files": []
+  },
+  "g3c": {
+    "scripts": ["install-php", "install-rust", "install-powershell"],
+    "keys": ["php", "pins.composer", "pins.phpunit", "pins.rust", "pins.rustup", "pwsh", "powershellModules", "pins.powershell", "pins.powershell_modules"],
+    "files": []
+  },
+  "g3d": {
+    "scripts": ["install-dotnetcore-sdk"],
+    "keys": ["dotnet", "pins.dotnet_sdks", "pins.dotnet_tools"],
+    "files": []
+  }
+}

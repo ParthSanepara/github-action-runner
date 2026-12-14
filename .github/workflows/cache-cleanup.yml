@@ -1,8 +1,9 @@
 name: Cache cleanup
 
-# Keeps the repository's GitHub Actions cache (10 GB limit) for what builds
-# can still use. CI is the only workflow that writes image layers
-# (scope ci-amd64); this deletes the rest:
+# Keeps the repository's GitHub Actions cache (10 GB limit) clean. The image's
+# layer cache moved to ghcr.io (…:buildcache, written by CI on develop), so
+# no workflow writes image layers here any more; this removes what is left
+# and anything a future workflow caches:
 #   - a closed PR's caches (refs/pull/<n>/merge: only that PR could use them);
 #   - after CI passes on a push to develop, develop's caches that build did
 #     not touch (layers of older builds);

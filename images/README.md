@@ -5,11 +5,12 @@ The image is built to match GitHub's hosted `ubuntu-24.04` image ([#38](https://
 - `toolset.json`: what to install. The upstream keys (`apt`, …) are copied unchanged from `images/ubuntu/toolsets/toolset-2404.json` at the tag in `_source.tag`. `pins` is ours: for every tool upstream resolves as "latest" at build time, the exact version the **official image at that tag ships**, as listed in its software report ([`Ubuntu2404-Readme.md`](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md) at `_source.tag`), with a SHA-256, signing-key fingerprint or commit. Never "the newest release": the image matches hosted, not upstream projects.
 - `scripts/helpers/install.sh`: `get_toolset_value`, `download_with_retry`, `verify_sha256`, `check_gpg_fingerprint`.
 - `locks/`: lock files for package managers that resolve dependencies at install time: `npm/package-lock.json` (npm tools), `pip/*.txt` (hashed requirements for pipx and each pipx package), `gems.txt` (gems with SHA-256). `locks/update.sh` regenerates them from `toolset.json` (needs npm, uv and docker): versions the report lists are pinned in `pins`, everything else is resolved as of `_source.date` (the tag's date). Dependabot ignores these files; they change only with `_source.tag`.
-- `scripts/build/*.sh`: one script per tool. They run as root during `docker build`, with `images/` bind-mounted at `/imagegeneration`, so nothing here ends up in the image.
+- `scripts/build/*.sh`: one script per tool. They run as root during `docker build`, with their group's inputs bind-mounted at `/imagegeneration`, so nothing here ends up in the image.
+- `groups.json`: which scripts each layer group runs (in order), and which `toolset.json` keys and files it gets. `scripts/make-groups.sh` builds the per-group inputs in the Dockerfile's `groups` stage; `scripts/check-groups.sh` (CI lint) fails if a script reads a key or file its group doesn't list.
 
 ## Layer groups
 
-The Dockerfile runs the scripts in groups, one `RUN` each, so a change rebuilds only its group and the ones after it.
+The Dockerfile runs the scripts in groups, one `RUN` each. Each group mounts only its own inputs (from `groups.json`), so a change, even a new pin in `toolset.json`, rebuilds only its group and the ones after it.
 
 | Group | Scripts | Contents |
 |---|---|---|
