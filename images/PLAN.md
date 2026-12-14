@@ -18,7 +18,7 @@ Working notes for [#38](https://github.com/ParthSanepara/github-action-runner/is
 | Release **v1.1.0** (G1–G3c) to Docker Hub + GHCR; flavour branch `ubuntu-24.04` (moves to each stable release); SSH host keys removed from the image, releases scan for secrets | #54, #55, #56 | A release dry run found the keys; old `:sha-*` edge images with them to be deleted from GHCR (needs `gh auth refresh -s read:packages,delete:packages`) |
 | G3d: .NET SDKs 8.0.134/206/319/428, 9.0.124/205/321, 10.0.115/204/303/404, 11.0.100 (SHA-512 from releases.json) + nbgv 3.10.94 (nupkg SHA-512, local feed) | #58 | 6.3 GB unpacked; one tarball per SDK instead of `dotnet-install.sh` |
 | CI: per-group layer inputs (`groups` stage, `images/groups.json`, `check-groups.sh`); layer cache on GHCR (`:buildcache`, written by develop only) | #59 | Before: every group mounted all of `images/`, so any `toolset.json` change rebuilt from G1 (20–26 min per PR) |
-| G3e: Swift 6.4.3, Julia 1.13.4, GHCup 0.2.6.2 + GHC 9.14.1 + Cabal 3.18.2.0 + Stack 3.11.1, Miniconda 26.9.4 (py314 build) | `feature/g3e-swift-julia-haskell-conda` | +9.1 GB unpacked. Stack is in `~ghcup/bin`, not `/usr/local/bin` (root's PATH must not reach runner-owned files) |
+| G3e: Swift 6.4.3, Julia 1.13.4, GHCup 0.2.6.2 + GHC 9.14.1 + Cabal 3.18.2.0 + Stack 3.11.1, Miniconda 26.9.4 (py314 build) | #60 | +9.1 GB unpacked; first PR on the GHCR cache: G1–G3d cached, 14 min. Stack is in `~ghcup/bin`, not `/usr/local/bin` (root's PATH must not reach runner-owned files) |
 
 ## Next
 
