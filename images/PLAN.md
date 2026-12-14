@@ -14,7 +14,7 @@ Working notes for [#38](https://github.com/ParthSanepara/github-action-runner/is
 | Pin tool versions to the official image's software report; Dependabot ignores `images/locks/` | #47 | See "Version policy"; Dependabot's #46 closed |
 | G3b: Temurin 8/11/17/21/25 (+ tool cache), Ant 1.10.14, Maven 3.10.2, Gradle 9.9.3, Kotlin 2.4.21 | #48 | CI build-and-test ~13 min |
 | CI: docs-only PRs skip the image build; one shared image cache (CI writes, edge/release read); `cache-cleanup.yml` | this PR | See "CI cache" |
-| G3c: PHP 8.3 + Composer 2.11.3 + PHPUnit 8.5.57, Rust 1.100.1 (rustup 1.29.3), PowerShell 7.6.10 + Pester/PSScriptAnalyzer/Microsoft.Graph; runner created before G3a; CI frees runner disk | `feature/g3c-php-rust-pwsh` | Az module moved to G5 (cloud) |
+| G3c: PHP 8.3 + Composer 2.11.3 + PHPUnit 8.5.57, Rust 1.100.1 (rustup 1.29.3), PowerShell 7.6.10 + Pester/PSScriptAnalyzer/Microsoft.Graph; runner created before G3a; CI frees runner disk | #52 | Az module moved to G5 (cloud); CI 20 min (G3a+ rebuilt), 126 smoke tests |
 
 ## Next
 
@@ -22,7 +22,10 @@ Working notes for [#38](https://github.com/ParthSanepara/github-action-runner/is
 2. G4 tool cache (Go, Node, Python, PyPy, Ruby in `/opt/hostedtoolcache`), G5 cloud CLIs, G6 browsers, G7 services, G8 Android.
 3. Phases 3–7 of #38 (env parity, clean container per job, Pester tests, CI/release on a builder, docs).
 
-**Blocker before G3d:** CI builds on hosted `ubuntu-24.04` (gha cache 10 GB). G3c added the stopgap: a "Free disk space" step in ci/edge/release removes the runner's own toolchains and logs `df` before/after. G3d (~10 GB) likely needs more than that: decide #38's open question (self-hosted `builder-amd64` runner vs GitHub larger runners) and switch `ci.yml` to it (with a registry cache).
+**CI capacity (measured in #52, 2026-12-14):** the hosted `ubuntu-24.04` runner has a **145 GB disk, 85 GB free** (118 GB after the "Free disk space" step), not ~14 GB as #38 assumed. A build of G1–G3c used ~33 GB of it. So hosted CI can take G3d and most later groups; the builder decision is no longer urgent for disk. The limits to watch instead:
+- the **10 GB Actions cache**: once the compressed image is bigger, layers get evicted and builds slow down (then: registry cache on GHCR, `type=registry`);
+- **build time** (20 min after G3c from a cold G3a) and the 6 h job limit;
+- the GHCR layer limit (10 GB per layer).
 
 ## Version policy
 
