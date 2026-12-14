@@ -1,0 +1,65 @@
+# Golden image plan: progress and next steps
+
+Working notes for [#38](https://github.com/ParthSanepara/github-action-runner/issues/38) (one amd64 `ubuntu-24.04` image with GitHub-hosted parity), so work can continue from any machine. The issue holds the full plan and the decisions; this file records where we are and what was learned.
+
+## Done
+
+| Step | PR | Notes |
+|---|---|---|
+| Drop arm64, `ubuntu-24.04` naming, remove slim | #39, #40, #41 | |
+| Phase 1: `images/` scripts, toolset, G1 (apt, git, git-lfs, zstd, yq, locales) | #42 | |
+| Hosted env basics: `ImageOS`, `ImageVersion`, tool cache, PATH | #43 | |
+| G2: g++/gfortran 12–14, Clang 16–18, CMake, Ninja | #44 | Bazel moved to G3a (installed with npm) |
+| G3a: Node 22 + npm tools + Bazelisk, nvm, Python 3.12 + pipx (yamllint, ansible), Ruby 3.2 + fastlane | #45 | See "G3a lessons" |
+| Pin tool versions to the official image's software report; Dependabot ignores `images/locks/` | #47 | See "Version policy"; Dependabot's #46 closed |
+| G3b: Temurin 8/11/17/21/25 (+ tool cache), Ant 1.10.14, Maven 3.10.2, Gradle 9.9.3, Kotlin 2.4.21 | #48 | CI build-and-test ~13 min |
+| CI: docs-only PRs skip the image build; one shared image cache (CI writes, edge/release read); `cache-cleanup.yml` | this PR | See "CI cache" |
+| G3c: PHP 8.3 + Composer 2.11.3 + PHPUnit 8.5.57, Rust 1.100.1 (rustup 1.29.3), PowerShell 7.6.10 + Pester/PSScriptAnalyzer/Microsoft.Graph; runner created before G3a; CI frees runner disk | #52 | Az module moved to G5 (cloud); CI 20 min (G3a+ rebuilt), 126 smoke tests |
+
+## Next
+
+1. **G3d**: .NET 8–11 (+ `nbgv`), Swift, Julia, Haskell (ghcup), Miniconda. Heaviest (~10+ GB).
+2. G4 tool cache (Go, Node, Python, PyPy, Ruby in `/opt/hostedtoolcache`), G5 cloud CLIs, G6 browsers, G7 services, G8 Android.
+3. Phases 3–7 of #38 (env parity, clean container per job, Pester tests, CI/release on a builder, docs).
+
+**CI capacity (measured in #52, 2026-12-14):** the hosted `ubuntu-24.04` runner has a **145 GB disk, 85 GB free** (118 GB after the "Free disk space" step), not ~14 GB as #38 assumed. A build of G1–G3c used ~33 GB of it. So hosted CI can take G3d and most later groups; the builder decision is no longer urgent for disk. The limits to watch instead:
+- the **10 GB Actions cache**: once the compressed image is bigger, layers get evicted and builds slow down (then: registry cache on GHCR, `type=registry`);
+- **build time** (20 min after G3c from a cold G3a) and the 6 h job limit;
+- the GHCR layer limit (10 GB per layer).
+
+## Version policy
+
+The image ships the **same versions as the official hosted image** at `_source.tag` (today `ubuntu24/20261129.29`, the newest x64 release), not the newest upstream releases. The source of truth is that tag's software report, [`images/ubuntu/Ubuntu2404-Readme.md`](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md) (identical on `main` while no newer x64 release exists).
+
+- A tool the report lists: its exact version goes in `toolset.json` `pins` (with a SHA-256 / fingerprint / commit).
+- A package the report doesn't list (npm tools such as typescript, the ansible collections, dependencies): resolved as of `_source.date` (the tag's commit date) by `images/locks/update.sh` (`npm --before`, `uv --exclude-newer`). Gems can't be date-filtered: only fastlane is pinned, its dependencies are the newest compatible ones.
+- apt packages from vendor repos (Temurin, git-core PPA, LLVM) follow the repo, as on hosted.
+- Dependabot ignores `images/locks/` (version and security updates); bumping means moving `_source.tag`, then updating `pins` from the new report and running `update.sh`. That is the Phase 6 "toolset sync" workflow, still to be written.
+
+## CI cache
+
+The repo's Actions cache is capped at 10 GB (it was 9.4 GB on 2026-12-14, mostly closed PRs' layers and a duplicate edge copy).
+
+- Only CI writes image layers (`scope=ci-amd64`); edge and release read them (`develop` is the default branch, so `main` and tags can) and write nothing.
+- `cache-cleanup.yml` deletes a PR's caches when it closes, and `develop`'s caches the latest successful build didn't touch. Daily, it deletes closed PRs' and deleted branches' leftovers and anything unused for 7 days. Run it by hand from the Actions tab when needed.
+- PRs that change only `*.md`, `LICENSE` or `.env.example` skip `build-and-test` (it reports as skipped, which satisfies the required check).
+
+## How a group is done (checklist)
+
+1. Fetch the upstream script(s) and toolset keys at `_source.tag` (`gh api repos/actions/runner-images/contents/images/ubuntu/...?ref=ubuntu24/20261129.29`).
+2. Copy the toolset keys unchanged into `images/toolset.json`; add `pins` for anything upstream takes as "latest", **at the version the software report lists** (see Version policy), with SHA-256 / fingerprint / commit.
+3. Port the script to `images/scripts/build/`: `set -euo pipefail`, helpers, no `curl | bash`, no systemd/snap, nothing job-writable on root's PATH.
+4. Package managers that resolve deps: add a lock in `images/locks/` and a step in `images/locks/update.sh`.
+5. One new `RUN --mount=type=bind,source=images,...` group in the Dockerfile, before `useradd` (so `/etc/skel` content reaches `~runner`).
+6. Smoke tests in `tests/smoke.sh`; docs in `images/README.md` (group table) and CLAUDE.md.
+7. Lint with CI's tools (`koalaman/shellcheck:v0.12.0`, `hadolint/hadolint:v2.12.0`), build locally, run `tests/smoke.sh`, then PR to `develop`.
+
+## G3a lessons
+
+- **npm**: global installs can't use a lockfile, so the tools live in `/usr/local/lib/npm-tools` (`npm ci` from `locks/npm/package-lock.json`) with links in `/usr/local/bin`. Hosted makes `/usr/local` world-writable; we can't (root's PATH has `/usr/local/bin`), so `NPM_CONFIG_PREFIX=/home/runner/.local` sends jobs' `npm install -g` to `~/.local`.
+- **pip/pipx**: `pipx install --pip-args=--require-hashes` fails twice over: pipx reinstalls its shared `pip` unpinned, and pip won't take hashes from `-r` for the spec pipx passes. Fix: build `$PIPX_HOME/shared` ourselves from `locks/pip/pipx-shared.txt`, set `PIPX_DISABLE_SHARED_LIBS_AUTO_UPGRADE=1` for the build, `pip download --require-hashes` each lock into a temp dir and `pipx install --pip-args="--no-index --find-links <dir>"`.
+- **gems**: no hash-checked resolver in noble's RubyGems/Bundler, so `locks/gems.txt` lists the full closure (name, version, SHA-256) and the script installs the `.gem` files with `--ignore-dependencies`. Query the RubyGems API with `?platform=ruby`, otherwise gems that also ship a `java` build get the wrong hash.
+- **`.dockerignore`** has `*.txt`; it only matches the context root, so `images/locks/**/*.txt` still gets in.
+- **Local disk:** each local test tag of the image is 7–10 GB in Docker Desktop's disk, plus build cache. Three tags plus cache filled the Mac's disk (Docker Desktop crashed, and no command could run). After testing, run `docker image rm <tag>; docker builder prune -af; docker image prune -f`, keep one test tag at a time, and rely on CI (it runs the full smoke tests) for the final check.
+- Local builds: Docker Desktop on a Mac (12 CPUs, 12 GB) builds G1–G3a in ~10 min; BuildKit can die right after Docker Desktop starts, just retry. The image is 7.1 GB uncompressed after G3a.
+- Local smoke tests on macOS: the image checks all pass, but the lifecycle tests need GNU `timeout` (`brew install coreutils`); without it 25 of them fail with `timeout: command not found`. macOS bash 3.2 also needs `${a[@]+"${a[@]}"}` for arrays that may be empty under `set -u`.

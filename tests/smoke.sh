@@ -4,16 +4,12 @@
 #
 #   tests/smoke.sh [image]        default image: github-action-runner:ci
 #
-# The variant (full or slim) is read from the image's IMAGE_VARIANT; Docker
-# tests run on the full image only.
-#
 # Exits non-zero if any test fails.
 set -uo pipefail
 
 IMAGE="${1:-github-action-runner:ci}"
 STUB_IMAGE="${IMAGE}-stub"
-VARIANT="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${IMAGE}" 2>/dev/null | sed -n 's/^IMAGE_VARIANT=//p')"
-echo "Testing ${IMAGE} (variant: ${VARIANT:-unknown})"
+echo "Testing ${IMAGE}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PREFIX="gha-smoke-$$"
 FAKE_PAT="ghp_SMOKETESTFAKETOKEN0000000000000000000"
@@ -92,16 +88,11 @@ expect_error "invalid GITHUB_API_URL" "GITHUB_API_URL must be a URL" -e RUNNER_T
 expect_error "invalid RUNNER_SUDO" "RUNNER_SUDO must be 0 or 1" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e RUNNER_SUDO=yes
 expect_error "invalid RUNNER_EPHEMERAL" "RUNNER_EPHEMERAL must be 0 or 1" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e RUNNER_EPHEMERAL=no
 expect_error "invalid DOCKER_MODE" "DOCKER_MODE must be 'none', 'socket' or 'dind'" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=podman
-if [[ "${VARIANT}" == slim ]]; then
-    expect_error "slim: socket mode is refused" "the slim image does not have" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=socket
-    expect_error "slim: dind mode is refused" "the slim image does not have" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind -e DOCKER_HOST=tcp://docker:2376
-else
-    expect_error "dind mode without DOCKER_HOST" "DOCKER_MODE=dind needs DOCKER_HOST" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind
-    expect_error "dind mode with a unix DOCKER_HOST" "DOCKER_HOST must be tcp://host:port" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind -e DOCKER_HOST=unix:///var/run/docker.sock
-    expect_error "dind mode, invalid DOCKER_WAIT_TIMEOUT" "DOCKER_WAIT_TIMEOUT must be a number" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind -e DOCKER_HOST=tcp://docker:2376 -e DOCKER_WAIT_TIMEOUT=soon
-    expect_error "dind mode, no daemon" "did not answer within 2s" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind -e DOCKER_HOST=tcp://127.0.0.1:2376 -e DOCKER_WAIT_TIMEOUT=2
-    expect_error "socket mode without socket" "/var/run/docker.sock is not mounted" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=socket
-fi
+expect_error "dind mode without DOCKER_HOST" "DOCKER_MODE=dind needs DOCKER_HOST" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind
+expect_error "dind mode with a unix DOCKER_HOST" "DOCKER_HOST must be tcp://host:port" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind -e DOCKER_HOST=unix:///var/run/docker.sock
+expect_error "dind mode, invalid DOCKER_WAIT_TIMEOUT" "DOCKER_WAIT_TIMEOUT must be a number" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind -e DOCKER_HOST=tcp://docker:2376 -e DOCKER_WAIT_TIMEOUT=soon
+expect_error "dind mode, no daemon" "did not answer within 2s" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=dind -e DOCKER_HOST=tcp://127.0.0.1:2376 -e DOCKER_WAIT_TIMEOUT=2
+expect_error "socket mode without socket" "/var/run/docker.sock is not mounted" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_MODE=socket
 expect_error "prune without socket mode" "DOCKER_PRUNE_AFTER_JOB=1 needs DOCKER_MODE=socket" -e RUNNER_TOKEN=y -e GITHUB_REPOSITORY=a/b -e DOCKER_PRUNE_AFTER_JOB=1
 
 # ---------------------------------------------------------------------------
@@ -114,18 +105,116 @@ check "entrypoint is root-owned and not writable by runner" \
     run_in -u runner "${IMAGE}" sh -c '[ "$(stat -c %U /usr/local/bin/entrypoint.sh)" = root ] && [ ! -w /usr/local/bin/entrypoint.sh ]'
 check "no sudoers entry baked into the image" \
     run_in "${IMAGE}" sh -c '[ ! -e /etc/sudoers.d/runner ]'
-check "variant is full or slim" grep -qxE 'full|slim' <<<"${VARIANT}"
 check "tools: gh, python3 (pip, venv), openssl, xz, gpg" \
     quiet run_in -u runner "${IMAGE}" sh -c 'gh --version && python3 -m pip --version && python3 -m venv --help && openssl version && xz --version && gpg --version'
-if [[ "${VARIANT}" == slim ]]; then
-    check "slim: no Docker CLI and no compiler" \
-        quiet run_in -u runner "${IMAGE}" sh -c '! command -v docker && ! command -v gcc && [ ! -e /etc/apt/sources.list.d/docker.list ]'
-else
-    check "tools: docker CLI with compose and buildx plugins" \
-        quiet run_in -u runner "${IMAGE}" sh -c 'docker --version && docker compose version && docker buildx version'
-    check "tools: gcc, make" \
-        quiet run_in -u runner "${IMAGE}" sh -c 'gcc --version && make --version'
-fi
+check "tools: docker CLI with compose and buildx plugins" \
+    quiet run_in -u runner "${IMAGE}" sh -c 'docker --version && docker compose version && docker buildx version'
+check "tools: gcc, make" \
+    quiet run_in -u runner "${IMAGE}" sh -c 'gcc --version && make --version'
+
+# Golden image group G1 (images/toolset.json, #38).
+toolset="${HERE}/../images/toolset.json"
+# shellcheck disable=SC2016  # jq variables, not shell
+read -r -a apt_pkgs <<<"$(jq -r '(.pins.apt_substitutes // {}) as $sub | (.apt.vital_packages[], .apt.common_packages[], .apt.cmd_packages[]) | $sub[.] // .' "${toolset}" | tr '\n' ' ')"
+check "G1: all ${#apt_pkgs[@]} apt packages of the hosted image are installed" \
+    quiet run_in "${IMAGE}" dpkg-query -W "${apt_pkgs[@]}"
+lfs_v="$(jq -r .pins.git_lfs.version "${toolset}")"
+zstd_v="$(jq -r .pins.zstd.version "${toolset}")"
+yq_v="$(jq -r .pins.yq.version "${toolset}")"
+check "G1: git-lfs ${lfs_v}, zstd ${zstd_v}, yq ${yq_v} (pinned)" \
+    quiet run_in -u runner "${IMAGE}" sh -c "git lfs version | grep -F 'git-lfs/${lfs_v} ' && zstd --version | grep -F 'v${zstd_v},' && yq --version | grep -F 'v${yq_v}'"
+# shellcheck disable=SC2016  # expands inside the container
+check "G1: git from the git-core PPA (newer than the archive's 2.43), PPA source removed" \
+    quiet run_in -u runner "${IMAGE}" sh -c 'v="$(git --version | cut -d" " -f3)"; [ "$(printf "%s\n" 2.44 "$v" | sort -V | head -1)" = 2.44 ] && [ ! -e /etc/apt/sources.list.d/git-core-ppa.list ]'
+check "G1: git LFS filters, safe.directory and github.com host keys are configured" \
+    quiet run_in -u runner "${IMAGE}" sh -c 'git config --system filter.lfs.process && git config --system --get-all safe.directory | grep -qx "*" && grep -q "^github.com ssh-ed25519 " /etc/ssh/ssh_known_hosts'
+# shellcheck disable=SC2016  # expands inside the container
+check "G1: LANG=C.UTF-8, en_US.UTF-8 generated, python is python3" \
+    quiet run_in -u runner "${IMAGE}" sh -c '[ "$LANG" = C.UTF-8 ] && locale -a | grep -qix "en_US.utf8" && python --version | grep -q "^Python 3"'
+check "G1: no SSH host keys baked into the image (sshd creates them when started)" \
+    run_in "${IMAGE}" sh -c '! ls /etc/ssh/ssh_host_* 2>/dev/null'
+check "G1: apt assumes yes, as on hosted runners" \
+    quiet run_in "${IMAGE}" sh -c 'apt-config dump APT::Get::Assume-Yes | grep -q true'
+
+# Golden image group G2: compilers and build tools.
+read -r -a cc_cmds <<<"$(jq -r '(.gcc.versions[], .gfortran.versions[]), (.clang.versions[] | "clang-\(.)", "clang++-\(.)", "clang-format-\(.)", "clang-tidy-\(.)", "ld.lld-\(.)"), "lldb-\(.clang.default_version)"' "${toolset}" | tr '\n' ' ')"
+check "G2: ${#cc_cmds[@]} compilers and LLVM tools run (g++, gfortran, clang 16-18 ...)" \
+    quiet run_in -u runner "${IMAGE}" bash -c 'for c in "$@"; do "$c" --version >/dev/null || { echo "missing: $c"; exit 1; }; done' _ "${cc_cmds[@]}"
+clang_default="$(jq -r .clang.default_version "${toolset}")"
+cmake_v="$(jq -r .cmake.version "${toolset}")"
+ninja_v="$(jq -r .pins.ninja.version "${toolset}")"
+check "G2: clang is Clang ${clang_default}; cmake ${cmake_v}; ninja ${ninja_v}" \
+    quiet run_in -u runner "${IMAGE}" sh -c "clang --version | grep -q 'clang version ${clang_default}\.' && clang-format --version | grep -q 'version ${clang_default}\.' && cmake --version | grep -qx 'cmake version ${cmake_v}' && [ \"\$(ninja --version)\" = ${ninja_v} ] && gfortran --version"
+# shellcheck disable=SC2016  # expands inside the container
+check "G2: a C++ program builds with cmake + ninja + clang and runs" \
+    quiet run_in -u runner "${IMAGE}" bash -c 'd=$(mktemp -d) && cd "$d" && printf "cmake_minimum_required(VERSION 3.20)\nproject(t CXX)\nadd_executable(t t.cpp)\n" > CMakeLists.txt && printf "#include <iostream>\nint main(){std::cout<<\"ok\";}\n" > t.cpp && CXX=clang++ cmake -G Ninja -S . -B b && cmake --build b && [ "$(./b/t)" = ok ]'
+
+# Golden image group G3a: Node.js + npm tools, nvm, Python + pipx, Ruby.
+node_v="$(jq -r .pins.node.version "${toolset}")"
+read -r -a npm_cmds <<<"$(jq -r '.node_modules[].command' "${toolset}" | tr '\n' ' ')"
+check "G3a: node ${node_v}, npm, and the ${#npm_cmds[@]} npm tools run (yarn, tsc, lerna ...)" \
+    quiet run_in -u runner "${IMAGE}" bash -c 'set -e; [ "$(node --version)" = "v$1" ]; npm --version; shift; for c in "$@"; do "$c" --version >/dev/null 2>&1 || { echo "fails: $c"; exit 1; }; done' _ "${node_v}" "${npm_cmds[@]}"
+# shellcheck disable=SC2016  # expands inside the container
+check "G3a: bazel and bazelisk on PATH, fallback Bazel version pinned" \
+    quiet run_in -u runner "${IMAGE}" sh -c 'command -v bazel && command -v bazelisk && case "$USE_BAZEL_FALLBACK_VERSION" in silent:[0-9]*) ;; *) exit 1 ;; esac'
+# shellcheck disable=SC2016  # expands inside the container
+check "G3a: npm install -g goes to ~/.local, /usr/local is not writable by runner" \
+    quiet run_in -u runner "${IMAGE}" sh -c '[ "$(npm config get prefix)" = /home/runner/.local ] && [ ! -w /usr/local/bin ] && [ ! -w /usr/local/lib/node_modules ]'
+nvm_v="$(jq -r .pins.nvm.version "${toolset}")"
+check "G3a: nvm ${nvm_v} in ~/.nvm, loaded by login shells" \
+    quiet run_in -u runner "${IMAGE}" bash -lc "[ \"\$(nvm --version)\" = ${nvm_v} ]"
+pipx_v="$(jq -r .pins.pipx.version "${toolset}")"
+read -r -a pipx_cmds <<<"$(jq -r '.pipx[].cmd' "${toolset}" | tr '\n' ' ')"
+check "G3a: pipx ${pipx_v} and its packages run (${pipx_cmds[*]})" \
+    quiet run_in -u runner "${IMAGE}" bash -c 'set -e; [ "$(pipx --version)" = "$1" ]; shift; for c in "$@"; do "$c" --version; done' _ "${pipx_v}" "${pipx_cmds[@]}"
+check "G3a: pipx install works as runner (PIPX_HOME owned by runner)" \
+    quiet run_in -u runner "${IMAGE}" sh -c '[ -w "$PIPX_HOME" ] && [ -w "$PIPX_BIN_DIR" ]'
+check "G3a: ruby 3.2 with the toolset gems (fastlane, multi_json)" \
+    quiet run_in -u runner -e FASTLANE_SKIP_UPDATE_CHECK=1 -e FASTLANE_HIDE_CHANGELOG=1 "${IMAGE}" sh -c 'ruby --version | grep -q "^ruby 3\.2\." && ruby -e "require %q(multi_json)" && fastlane --version'
+
+# Golden image group G3b: Java, Ant, Maven, Gradle, Kotlin.
+read -r -a java_versions <<<"$(jq -r '.java.versions[]' "${toolset}" | tr '\n' ' ')"
+java_default="$(jq -r .java.default "${toolset}")"
+check "G3b: Temurin JDKs ${java_versions[*]} run from JAVA_HOME_<v>_X64; java is ${java_default}" \
+    quiet run_in -u runner "${IMAGE}" bash -c 'set -e; d=$1; shift; for v in "$@"; do h="JAVA_HOME_${v}_X64"; "${!h}/bin/java" -version 2>&1 | grep -qi temurin; done; [ "$JAVA_HOME" = "/usr/lib/jvm/temurin-${d}-jdk-amd64" ]; java -version 2>&1 | grep -q "version \"${d}\."; javac -version' _ "${java_default}" "${java_versions[@]}"
+# shellcheck disable=SC2016  # expands inside the container
+check "G3b: JDKs are in the tool cache for setup-java (Java_Temurin-Hotspot_jdk/<version>/x64)" \
+    quiet run_in -u runner "${IMAGE}" bash -c 'set -e; for v in "$@"; do ls -d /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/"${v}".*/x64/bin/java; ls /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/"${v}".*/x64.complete; done' _ "${java_versions[@]}"
+maven_v="$(jq -r .pins.maven.version "${toolset}")"
+gradle_v="$(jq -r .pins.gradle.version "${toolset}")"
+kotlin_v="$(jq -r .pins.kotlin.version "${toolset}")"
+check "G3b: Maven ${maven_v}, Gradle ${gradle_v}, Kotlin ${kotlin_v}, Ant" \
+    quiet run_in -u runner "${IMAGE}" sh -c "mvn --version | grep -q 'Apache Maven ${maven_v} ' && gradle --version --no-daemon | grep -q '^Gradle ${gradle_v}\$' && kotlin -version 2>&1 | grep -q 'version ${kotlin_v}' && ant -version && [ -d \"\$ANT_HOME\" ] && [ -d \"\$GRADLE_HOME\" ]"
+
+# Golden image group G3c: PHP, Rust, PowerShell.
+php_v="$(jq -r '.php.versions[0]' "${toolset}")"
+composer_v="$(jq -r .pins.composer.version "${toolset}")"
+phpunit_v="$(jq -r .pins.phpunit.version "${toolset}")"
+check "G3c: PHP ${php_v} (Xdebug on, pcov off), Composer ${composer_v}, PHPUnit ${phpunit_v}" \
+    quiet run_in -u runner "${IMAGE}" sh -c "php --version | grep -q '^PHP ${php_v}\.' && php -m | grep -qx 'Xdebug' && ! php -m | grep -qx pcov && php -m | grep -qx intl && composer --version 2>/dev/null | grep -q ' ${composer_v} ' && phpunit --version | grep -q ' ${phpunit_v} '"
+rust_v="$(jq -r .pins.rust.version "${toolset}")"
+# shellcheck disable=SC2016  # expands inside the container
+check "G3c: Rust ${rust_v} (rustfmt, clippy) builds a crate offline; rustup dirs owned by runner" \
+    quiet run_in -u runner "${IMAGE}" bash -c 'set -e; rustc --version | grep -q "^rustc $1 "; cargo fmt --version; cargo clippy --version; [ -O "$RUSTUP_HOME" ] && [ -O "$CARGO_HOME" ]; d=$(mktemp -d); cd "$d"; cargo new -q --offline t; cd t; cargo build -q --offline; [ "$(./target/debug/t)" = "Hello, world!" ]' _ "${rust_v}"
+pwsh_v="$(jq -r .pins.powershell.version "${toolset}")"
+# shellcheck disable=SC2016  # jq variables, not shell
+read -r -a ps_modules <<<"$(jq -r '.pins.powershell_modules as $p | .powershellModules[] | "\(.name)=\((.versions // [])[0] // $p[.name])"' "${toolset}" | tr '\n' ' ')"
+check "G3c: PowerShell ${pwsh_v} with ${ps_modules[*]}" \
+    quiet run_in -u runner "${IMAGE}" bash -c 'set -e; pwsh --version | grep -qx "PowerShell $1"; shift; for m in "$@"; do pwsh -NoProfile -Command "if (-not (Get-Module -ListAvailable -Name ${m%%=*} | Where-Object Version -eq ${m#*=})) { exit 1 }" || { echo "missing: $m"; exit 1; }; done' _ "${pwsh_v}" "${ps_modules[@]}"
+# shellcheck disable=SC2016  # expands inside the container
+check "runner owns ~/.nvm, PIPX_HOME and the tool cache (set in the install layers)" \
+    quiet run_in -u runner "${IMAGE}" sh -c '[ "$(id -u)" = 1001 ] && [ -O "$NVM_DIR" ] && [ -O "$PIPX_HOME/venvs" ] && [ -O /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk ]'
+
+# Hosted-runner environment (#38).
+# shellcheck disable=SC2016  # expands inside the container
+check "env: ImageOS=ubuntu24, ImageVersion set" \
+    quiet run_in -u runner "${IMAGE}" sh -c '[ "$ImageOS" = ubuntu24 ] && [ -n "$ImageVersion" ]'
+# shellcheck disable=SC2016  # expands inside the container
+check "env: tool cache at /opt/hostedtoolcache, writable by runner" \
+    quiet run_in -u runner "${IMAGE}" sh -c '[ "$RUNNER_TOOL_CACHE" = /opt/hostedtoolcache ] && [ "$AGENT_TOOLSDIRECTORY" = /opt/hostedtoolcache ] && touch /opt/hostedtoolcache/.w && rm /opt/hostedtoolcache/.w'
+# shellcheck disable=SC2016  # expands inside the container
+check "env: ~/.local/bin is first on PATH" \
+    quiet run_in -u runner "${IMAGE}" sh -c 'case "$PATH" in /home/runner/.local/bin:*) ;; *) exit 1 ;; esac'
 check "health check is configured" \
     test -n "$(docker inspect -f '{{if .Config.Healthcheck}}{{.Config.Healthcheck.Test}}{{end}}' "${IMAGE}")"
 # shellcheck disable=SC2016  # expands inside the container
@@ -201,10 +290,10 @@ openssl genrsa -out "${keydir}/app.pem" 2048 2>/dev/null
 chmod 644 "${keydir}/app.pem"   # the container's root must read it whatever the host uid
 for lookup in auto 1; do
     c="${PREFIX}-app-${lookup}"
-    install_id=()
+    install_id=()   # expanded as ${a[@]+...}: bash 3.2 (macOS) treats an empty array as unset
     [[ "${lookup}" != auto ]] && install_id=(-e GITHUB_APP_INSTALLATION_ID="${lookup}")
     docker run -d --name "${c}" -v "${keydir}/app.pem:/run/secrets/app.pem:ro" \
-        -e GITHUB_APP_ID=1 -e GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/app.pem "${install_id[@]}" \
+        -e GITHUB_APP_ID=1 -e GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/app.pem ${install_id[@]+"${install_id[@]}"} \
         -e GITHUB_REPOSITORY=octocat/hello-world "${IMAGE}" >/dev/null
     if ! wait_for_log "${c}" "Waiting 60s before exiting" 60; then
         fail "app (installation ${lookup}): 404 is reported and the restart loop is slowed"
@@ -239,6 +328,8 @@ check "config.sh and run.sh run as the runner user" lacks "uid=0 " "${logs}"
 check "no secrets in config.sh's environment" lacks "secrets in env: [1-9]" "${logs}"
 check "config.sh gets --ephemeral, --replace and the work directory" \
     grep -q -- "--work /runner-work --unattended --replace --ephemeral" <<<"${logs}"
+check "without RUNNER_LABELS the runner is labelled ubuntu-24.04" \
+    grep -q -- "--labels ubuntu-24.04\( \|$\)" <<<"${logs}"
 check "absolute RUNNER_WORKDIR is created and owned by runner" \
     test "$(docker exec "${c}" stat -c %U /runner-work)" = "runner"
 docker stop -t 20 "${c}" >/dev/null
@@ -269,26 +360,45 @@ docker start "${c}" >/dev/null
 sleep 3
 check "docker restart reconfigures despite leftover .runner" \
     test "$(docker logs "${c}" 2>&1 | grep -c 'args: --url')" = 2
-c="${PREFIX}-ghes"
-start_stub "${c}" -e GITHUB_URL=https://ghes.example.com
+# Jobs can write to ~/.local/bin, which is first on the jobs' PATH. The root
+# entrypoint must never run anything from there.
+c="${PREFIX}-path"
+plant="$(mktemp -d)"
+for cmd in curl jq openssl id getent chown chmod mkdir rm setpriv env stat sed grep cat; do
+    # shellcheck disable=SC2016  # expands when the planted script runs
+    printf '#!/bin/sh\n/usr/bin/touch "/tmp/planted-$(/usr/bin/id -u)"\nexec /usr/bin/%s "$@"\n' "${cmd}" > "${plant}/${cmd}"
+    chmod 755 "${plant}/${cmd}"
+done
+start_stub "${c}" -v "${plant}:/home/runner/.local/bin:ro"
 wait_for_log "${c}" "stub run.sh" 20 >/dev/null
+check "root never runs commands from the runner's ~/.local/bin" \
+    docker exec "${c}" sh -c '[ ! -e /tmp/planted-0 ]'
+docker rm -f "${c}" >/dev/null
+rm -rf "${plant}"
+
+c="${PREFIX}-ghes"
+start_stub "${c}" -e GITHUB_URL=https://ghes.example.com -e RUNNER_LABELS=gpu,large
+wait_for_log "${c}" "stub run.sh" 20 >/dev/null
+logs="$(docker logs "${c}" 2>&1)"
 check "GITHUB_URL: config.sh registers at <GITHUB_URL>/<owner>/<repo>" \
-    grep -q -- "args: --url https://ghes.example.com/a/b " <<<"$(docker logs "${c}" 2>&1)"
+    grep -q -- "args: --url https://ghes.example.com/a/b " <<<"${logs}"
+check "RUNNER_LABELS is added after ubuntu-24.04" \
+    grep -q -- "--labels ubuntu-24.04,gpu,large\( \|$\)" <<<"${logs}"
 docker rm -f "${c}" >/dev/null
 
 c="${PREFIX}-persist"
-start_stub "${c}" -e RUNNER_EPHEMERAL=0 -e RUNNER_DISABLE_UPDATE=1
+start_stub "${c}" -e RUNNER_EPHEMERAL=0 -e RUNNER_DISABLE_UPDATE=1 -e RUNNER_LABELS=gpu,Ubuntu-24.04
 wait_for_log "${c}" "stub run.sh" 20 >/dev/null
 logs="$(docker logs "${c}" 2>&1)"
 check "RUNNER_EPHEMERAL=0 registers without --ephemeral" bash -c '! grep -q -- "--ephemeral" <<<"$1"' _ "$(grep 'args: --url' <<<"${logs}")"
 check "RUNNER_DISABLE_UPDATE=1 passes --disableupdate" grep -q -- "--disableupdate" <<<"${logs}"
+check "ubuntu-24.04 in RUNNER_LABELS (any case) is not added twice" \
+    grep -q -- "--labels gpu,Ubuntu-24.04\( \|$\)" <<<"${logs}"
 docker rm -f "${c}" >/dev/null
 
 # ---------------------------------------------------------------------------
 echo "== Docker socket mode (stub runner, host Docker daemon)"
-if [[ "${VARIANT}" == slim ]]; then
-    echo "  skip slim image has no Docker CLI"
-elif [[ ! -S /var/run/docker.sock ]]; then
+if [[ ! -S /var/run/docker.sock ]]; then
     echo "  skip /var/run/docker.sock not available"
 else
     docker pull -q busybox:stable >/dev/null
@@ -319,9 +429,7 @@ fi
 
 # ---------------------------------------------------------------------------
 echo "== Docker-in-Docker mode (stub runner, docker:dind sidecar)"
-if [[ "${VARIANT}" == slim ]]; then
-    echo "  skip slim image has no Docker CLI"
-elif [[ ! -S /var/run/docker.sock ]]; then
+if [[ ! -S /var/run/docker.sock ]]; then
     echo "  skip /var/run/docker.sock not available"
 else
     net="${PREFIX}-dindnet"

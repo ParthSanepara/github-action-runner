@@ -25,7 +25,8 @@
 #   GITHUB_API_URL        API base; worked out from GITHUB_URL when unset:
 #                         api.github.com, api.<name>.ghe.com, or <GITHUB_URL>/api/v3.
 #   RUNNER_NAME           Defaults to the container hostname.
-#   RUNNER_LABELS         Comma-separated labels (e.g. "self-hosted,linux,gpu").
+#   RUNNER_LABELS         Extra comma-separated labels (e.g. "gpu,large"); the
+#                         runner always has ubuntu-24.04 (+ self-hosted, Linux, X64).
 #   RUNNER_GROUP          Runner group (org scope only; ignored for repo scope).
 #   RUNNER_WORKDIR        Job work directory. Default: _work.
 #   RUNNER_SUDO           1 (default) = passwordless sudo for jobs.
@@ -33,7 +34,7 @@
 #   RUNNER_EPHEMERAL      1 (default) = one job per registration (clean state).
 #                         0 = persistent runner; keeps tool caches between jobs.
 #   RUNNER_DISABLE_UPDATE 1 = pass --disableupdate (no self-update at runtime).
-#   DOCKER_MODE           (full image only; the -slim image has no Docker CLI)
+#   DOCKER_MODE
 #                         none (default) | socket = use the host's Docker daemon
 #                         through a mounted /var/run/docker.sock | dind = use a
 #                         docker:dind sidecar at DOCKER_HOST (tcp://host:port).
@@ -44,6 +45,12 @@
 #                         and volumes it created (socket mode: one runner per
 #                         host; dind: one runner per sidecar).
 set -euo pipefail
+
+# The image puts ~/.local/bin (writable by the runner user, so by jobs) first
+# on PATH for jobs. This script runs as root and must never run a job's file,
+# so it uses a root-only PATH; as_runner restores the image's PATH.
+readonly RUNNER_PATH="${PATH}"
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 readonly RUNNER_USER=runner
 readonly RUNNER_HOME=/home/runner
@@ -64,10 +71,10 @@ is_root=0
 as_runner() {
     if (( is_root )); then
         env -u GITHUB_PAT -u GITHUB_PAT_FILE -u GITHUB_APP_PRIVATE_KEY_FILE -u RUNNER_TOKEN \
-            HOME="${RUNNER_HOME}" USER="${RUNNER_USER}" LOGNAME="${RUNNER_USER}" \
-            setpriv --reuid="${RUNNER_USER}" --regid="${RUNNER_USER}" --init-groups -- "$@"
+            HOME="${RUNNER_HOME}" USER="${RUNNER_USER}" LOGNAME="${RUNNER_USER}" PATH="${RUNNER_PATH}" \
+            /usr/bin/setpriv --reuid="${RUNNER_USER}" --regid="${RUNNER_USER}" --init-groups -- "$@"
     else
-        env -u GITHUB_PAT -u GITHUB_PAT_FILE -u GITHUB_APP_PRIVATE_KEY_FILE -u RUNNER_TOKEN "$@"
+        env -u GITHUB_PAT -u GITHUB_PAT_FILE -u GITHUB_APP_PRIVATE_KEY_FILE -u RUNNER_TOKEN PATH="${RUNNER_PATH}" "$@"
     fi
 }
 
@@ -195,9 +202,6 @@ case "${docker_mode}" in
     none|socket|dind) ;;
     *) die "DOCKER_MODE must be 'none', 'socket' or 'dind' (got '${docker_mode}')." ;;
 esac
-if [[ "${docker_mode}" != none && "${IMAGE_VARIANT:-full}" == slim ]]; then
-    die "DOCKER_MODE=${docker_mode} needs the Docker CLI, which the slim image does not have. Use the full image (tag without -slim)."
-fi
 docker_prune="${DOCKER_PRUNE_AFTER_JOB:-0}"
 check_bool DOCKER_PRUNE_AFTER_JOB "${docker_prune}"
 if [[ "${docker_mode}" == "socket" ]]; then
@@ -218,7 +222,14 @@ if [[ "${docker_prune}" == "1" && -n "${ACTIONS_RUNNER_HOOK_JOB_STARTED:-}${ACTI
 fi
 
 runner_name="${RUNNER_NAME:-$(hostname)}"
+# Every runner carries the golden image's label, so workflows target it with
+# `runs-on: [self-hosted, ubuntu-24.04]` (a bare `ubuntu-24.04` goes to
+# GitHub-hosted runners). RUNNER_LABELS adds to it; labels are case-insensitive.
+image_label="ubuntu-24.04"
 runner_labels="${RUNNER_LABELS:-}"
+if [[ ",${runner_labels,,}," != *",${image_label},"* ]]; then
+    runner_labels="${image_label}${runner_labels:+,${runner_labels}}"
+fi
 runner_workdir="${RUNNER_WORKDIR:-_work}"
 
 # ---------------------------------------------------------------------------
@@ -468,7 +479,8 @@ else
     log "RUNNER_EPHEMERAL=0: persistent runner; the work directory and tool caches are kept between jobs."
 fi
 [[ "${runner_disable_update}" == "1" ]] && config_args+=(--disableupdate)
-[[ -n "${runner_labels}" ]] && config_args+=(--labels "${runner_labels}")
+config_args+=(--labels "${runner_labels}")
+log "Labels: ${runner_labels} (the runner adds self-hosted, Linux, X64)"
 [[ -n "${runner_group}" ]]  && config_args+=(--runnergroup "${runner_group}")
 
 as_runner ./config.sh "${config_args[@]}"

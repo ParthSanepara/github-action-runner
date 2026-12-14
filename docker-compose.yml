@@ -1,7 +1,7 @@
 services:
   runner:
     build: .
-    image: github-action-runner:latest
+    image: github-action-runner:ubuntu-24.04
     restart: always   # ephemeral runner exits after each job; restart re-registers
     # On `docker compose stop/down`, a job in progress gets this long to finish.
     stop_grace_period: 2m
@@ -21,7 +21,7 @@ services:
       GITHUB_URL: ${GITHUB_URL:-}
       GITHUB_API_URL: ${GITHUB_API_URL:-}
       RUNNER_NAME: ${RUNNER_NAME:-}
-      RUNNER_LABELS: ${RUNNER_LABELS:-self-hosted,linux}
+      RUNNER_LABELS: ${RUNNER_LABELS:-}
       RUNNER_GROUP: ${RUNNER_GROUP:-}
       RUNNER_WORKDIR: ${RUNNER_WORKDIR:-_work}
       # 1 = jobs get passwordless sudo (and can read the PAT); 0 = no sudo.

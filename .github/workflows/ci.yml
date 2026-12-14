@@ -22,13 +22,13 @@ permissions:
 
 jobs:
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: shellcheck
         # Pinned so CI and local runs agree (the runner's apt shellcheck is older).
-        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.12.0 entrypoint.sh docker-job-hook.sh tests/smoke.sh tests/stub/*.sh
+        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.12.0 -x entrypoint.sh docker-job-hook.sh tests/smoke.sh tests/stub/*.sh images/scripts/*/*.sh images/locks/update.sh
 
       - name: hadolint
         run: |
@@ -38,25 +38,64 @@ jobs:
       - name: actionlint
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -no-color
 
+      - name: Jobs run on ubuntu-24.04, never a moving label
+        # ubuntu-24.04 is the golden image; "-latest" labels move to a new
+        # Ubuntu release without notice (#38).
+        run: |
+          if grep -rnE '(runs-on|runner):.*ubuntu-latest' .github/workflows; then
+            echo "::error::Jobs must run on ubuntu-24.04, not on a moving -latest label"
+            exit 1
+          fi
+
+  # Docs-only PRs (Markdown, LICENSE, .env.example) skip the image build. The
+  # workflow still runs, because build-and-test is a required check: a
+  # skipped job counts as passed, a workflow that never ran does not.
+  changes:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read   # list the PR's files
+    outputs:
+      image: ${{ steps.filter.outputs.image }}
+    steps:
+      - id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" != pull_request ]]; then
+            echo "image=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          files=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files" --paginate -q '.[].filename')
+          echo "${files}"
+          if [[ -z "${files}" ]] || grep -qvE '(\.md|^LICENSE|^\.env\.example)$' <<<"${files}"; then
+            echo "image=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "::notice::Only documentation changed: skipping the image build"
+            echo "image=false" >> "${GITHUB_OUTPUT}"
+          fi
+
   build-and-test:
-    needs: lint
-    strategy:
-      fail-fast: false
-      matrix:
-        # Native runners per architecture: no QEMU emulation, so the arm64
-        # build takes about as long as amd64.
-        arch: [amd64, arm64]
-        variant: [full, slim]
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    # The full variant keeps the plain name: it is a required check.
-    name: build-and-test (${{ matrix.arch }}${{ matrix.variant == 'slim' && ', slim' || '' }})
-    runs-on: ${{ matrix.runner }}
+    needs: [lint, changes]
+    if: needs.changes.outputs.image == 'true'
+    # One image, amd64 only (#38). Keep this exact name: it is a required check.
+    name: build-and-test (amd64)
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Free disk space
+        # Stopgap until the builder runner (#38): the image and its BuildKit
+        # copy no longer fit the hosted runner's free disk. Remove the
+        # runner's own preinstalled toolchains, which this job doesn't use.
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell \
+            /usr/local/share/chromium /opt/microsoft /opt/google /usr/local/julia*
+          sudo docker image prune -af >/dev/null
+          df -h /
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -65,10 +104,11 @@ jobs:
         with:
           context: .
           load: true
-          build-args: VARIANT=${{ matrix.variant }}
           tags: github-action-runner:ci
-          cache-from: type=gha,scope=ci-${{ matrix.arch }}-${{ matrix.variant }}
-          cache-to: type=gha,mode=max,scope=ci-${{ matrix.arch }}-${{ matrix.variant }}
+          # The only image cache: edge and release read it (develop is the
+          # default branch, so every ref can). cache-cleanup.yml prunes it.
+          cache-from: type=gha,scope=ci-amd64
+          cache-to: type=gha,mode=max,scope=ci-amd64
 
       - name: Smoke tests
         run: tests/smoke.sh github-action-runner:ci

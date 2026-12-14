@@ -2,7 +2,7 @@ name: Release
 
 # Two ways to release, both from main only:
 #   - push a tag:  git tag v1.2.0 <commit on main> && git push origin v1.2.0
-#     (all registries, both platforms, :latest unless it is a pre-release)
+#     (all registries, linux/amd64, :ubuntu-24.04 unless it is a pre-release)
 #   - run the workflow by hand on main with a version (and options, or dry run).
 on:
   push:
@@ -24,15 +24,10 @@ on:
         default: true
         type: boolean
       mark_latest:
-        description: 'Also tag as :latest and :slim, and mark the GitHub Release as latest (ignored for pre-releases)'
+        description: 'Also tag as :ubuntu-24.04 (+ :latest), and mark the GitHub Release as latest (ignored for pre-releases)'
         required: true
         default: true
         type: boolean
-      platforms:
-        description: 'Target platforms'
-        required: true
-        default: 'linux/amd64,linux/arm64'
-        type: string
       dry_run:
         description: 'Dry run: build and scan only; push, sign and release nothing (allowed on any branch)'
         required: true
@@ -52,7 +47,7 @@ concurrency:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write        # create the git tag and GitHub Release
       packages: write        # push to ghcr.io
@@ -65,7 +60,6 @@ jobs:
       IN_PUSH_DOCKERHUB: ${{ inputs.push_dockerhub }}
       IN_PUSH_GHCR: ${{ inputs.push_ghcr }}
       IN_MARK_LATEST: ${{ inputs.mark_latest }}
-      IN_PLATFORMS: ${{ inputs.platforms }}
       IN_DRY_RUN: ${{ inputs.dry_run }}
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -78,24 +72,22 @@ jobs:
           if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
             VERSION="${GITHUB_REF_NAME#v}"
             PUSH_DOCKERHUB=true PUSH_GHCR=true MARK_LATEST=true DRY_RUN=false
-            PLATFORMS=linux/amd64,linux/arm64
           else
             VERSION="${IN_VERSION}" PUSH_DOCKERHUB="${IN_PUSH_DOCKERHUB}" PUSH_GHCR="${IN_PUSH_GHCR}"
-            MARK_LATEST="${IN_MARK_LATEST}" PLATFORMS="${IN_PLATFORMS}" DRY_RUN="${IN_DRY_RUN}"
+            MARK_LATEST="${IN_MARK_LATEST}" DRY_RUN="${IN_DRY_RUN}"
           fi
+          # amd64 only: arm64 was dropped (#38).
+          # shellcheck disable=SC2034  # read below through ${!name}
+          PLATFORMS=linux/amd64
           # Validate free-text values before writing them to GITHUB_ENV, which
           # a value with a newline could otherwise inject variables into.
           if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
             echo "::error::Version '${VERSION}' is not valid semver (tags: v1.2.3 or v1.2.3-rc1)"
             exit 1
           fi
-          if [[ ! "${PLATFORMS}" =~ ^linux/(amd64|arm64)(,linux/(amd64|arm64))*$ ]]; then
-            echo "::error::Platforms must be a comma-separated list of linux/amd64 and linux/arm64"
-            exit 1
-          fi
-          # A pre-release (1.2.0-rc1) never moves :latest or :slim.
+          # A pre-release (1.2.0-rc1) never moves :ubuntu-24.04 or :latest.
           if [[ "${VERSION}" == *-* && "${MARK_LATEST}" == "true" ]]; then
-            echo "::notice::${VERSION} is a pre-release: :latest and :slim are left unchanged."
+            echo "::notice::${VERSION} is a pre-release: :ubuntu-24.04 and :latest are left unchanged."
             MARK_LATEST=false
           fi
           for name in VERSION PUSH_DOCKERHUB PUSH_GHCR MARK_LATEST PLATFORMS DRY_RUN; do
@@ -138,74 +130,80 @@ jobs:
           images=()
           [[ "${PUSH_DOCKERHUB}" == "true" ]] && images+=("${DOCKERHUB_NAMESPACE}/${IMAGE_NAME}")
           [[ "${PUSH_GHCR}" == "true" ]] && images+=("${GHCR_NAMESPACE}/${IMAGE_NAME}")
-          # full: :X.Y.Z and :latest; slim: :X.Y.Z-slim and :slim
-          tags=() slim_tags=()
+          # :X.Y.Z and :ubuntu-24.04 (the golden image; :latest is a deprecated
+          # alias, dropped in a later release). The slim variant was removed (#38).
+          tags=()
           for image in "${images[@]}"; do
             tags+=("${image}:${VERSION}")
-            slim_tags+=("${image}:${VERSION}-slim")
             if [[ "${MARK_LATEST}" == "true" ]]; then
-              tags+=("${image}:latest")
-              slim_tags+=("${image}:slim")
+              tags+=("${image}:ubuntu-24.04" "${image}:latest")
             fi
           done
           {
             echo "images<<EOF"; printf '%s\n' "${images[@]}"; echo "EOF"
             echo "tags<<EOF"; printf '%s\n' "${tags[@]}"; echo "EOF"
-            echo "slim_tags<<EOF"; printf '%s\n' "${slim_tags[@]}"; echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - name: Free disk space
+        # Stopgap until the builder runner (#38): the image and its BuildKit
+        # copy no longer fit the hosted runner's free disk. Remove the
+        # runner's own preinstalled toolchains, which this job doesn't use.
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell \
+            /usr/local/share/chromium /opt/microsoft /opt/google /usr/local/julia*
+          sudo docker image prune -af >/dev/null
+          df -h /
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      # ---- Vulnerability scan (amd64 images, loaded locally) ------------------
-      - name: Build full image for scanning
+      # ---- Vulnerability scan (amd64 image, loaded locally) -------------------
+      - name: Build image for scanning
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64
           load: true
-          build-args: VARIANT=full
-          tags: ${{ env.IMAGE_NAME }}:scan-full
-          cache-from: type=gha,scope=release-full
-          cache-to: type=gha,mode=max,scope=release-full
-
-      - name: Build slim image for scanning
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          platforms: linux/amd64
-          load: true
-          build-args: VARIANT=slim
-          tags: ${{ env.IMAGE_NAME }}:scan-slim
-          cache-from: type=gha,scope=release-slim
-          cache-to: type=gha,mode=max,scope=release-slim
+          build-args: IMAGE_VERSION=${{ steps.settings.outputs.version }}
+          tags: ${{ env.IMAGE_NAME }}:scan
+          # Read develop's CI cache (the default branch's caches are readable
+          # from main and tags); write none.
+          cache-from: type=gha,scope=ci-amd64
 
       - name: Scan OS packages (blocking)
         # Fails on fixable CRITICAL/HIGH vulnerabilities in Ubuntu packages,
         # which a rebuild (apt-get upgrade) or a base-image bump can fix.
         run: |
-          for variant in full slim; do
-            echo "== ${variant}"
-            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "${TRIVY_IMAGE}" \
-              image --quiet --pkg-types os --severity CRITICAL,HIGH --ignore-unfixed \
-              --exit-code 1 "${IMAGE_NAME}:scan-${variant}"
-          done
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "${TRIVY_IMAGE}" \
+            image --quiet --scanners vuln --pkg-types os --severity CRITICAL,HIGH --ignore-unfixed \
+            --exit-code 1 "${IMAGE_NAME}:scan"
+
+      - name: Scan for secrets (blocking)
+        # Private keys or tokens baked into the image would ship to everyone
+        # (this caught SSH host keys generated by openssh-server). Ansible's
+        # bundled collections are skipped: their module docs contain example
+        # keys (GCP, NetApp, AWS STS).
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "${TRIVY_IMAGE}" \
+            image --quiet --scanners secret --severity CRITICAL,HIGH \
+            --skip-dirs '/opt/pipx/venvs/ansible-core/lib/python3.12/site-packages/ansible_collections' \
+            --exit-code 1 "${IMAGE_NAME}:scan"
 
       - name: Scan runner libraries (report only)
         # Vulnerabilities in libraries bundled with actions/runner (Node.js,
         # .NET) can only be fixed by a runner bump; report them, do not block.
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "${TRIVY_IMAGE}" \
-            image --quiet --pkg-types library --severity CRITICAL,HIGH --ignore-unfixed \
-            --format json "${IMAGE_NAME}:scan-full" > trivy-libs.json
+            image --quiet --scanners vuln --pkg-types library --severity CRITICAL,HIGH --ignore-unfixed \
+            --format json "${IMAGE_NAME}:scan" > trivy-libs.json
           counts="$(jq -r '[.Results[]?.Vulnerabilities[]?] | group_by(.Severity) | map("\(length) \(.[0].Severity)") | join(", ")' trivy-libs.json)"
           echo "Fixable vulnerabilities in bundled runner libraries: ${counts:-none}"
           {
             echo "### Vulnerability scan"
-            echo "- OS packages (full and slim): no fixable CRITICAL/HIGH vulnerabilities"
+            echo "- OS packages: no fixable CRITICAL/HIGH vulnerabilities"
+            echo "- Secrets: none (outside Ansible's bundled example keys)"
             echo "- Libraries bundled with actions/runner (fixable only by a runner bump): ${counts:-none}"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -225,14 +223,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build & push (full)
+      - name: Build & push
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: ${{ steps.settings.outputs.platforms }}
           push: ${{ steps.settings.outputs.dry_run != 'true' }}
-          build-args: VARIANT=full
+          build-args: IMAGE_VERSION=${{ steps.settings.outputs.version }}
           tags: ${{ steps.tags.outputs.tags }}
           # SLSA provenance and an SBOM, attached to the image as attestations.
           provenance: mode=max
@@ -244,29 +242,7 @@ jobs:
             org.opencontainers.image.title=${{ env.IMAGE_NAME }}
             org.opencontainers.image.description=Self-hosted GitHub Actions runner (Ubuntu 24.04)
             org.opencontainers.image.licenses=MIT
-          cache-from: type=gha,scope=release-full
-          cache-to: type=gha,mode=max,scope=release-full
-
-      - name: Build & push (slim)
-        id: build_slim
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          platforms: ${{ steps.settings.outputs.platforms }}
-          push: ${{ steps.settings.outputs.dry_run != 'true' }}
-          build-args: VARIANT=slim
-          tags: ${{ steps.tags.outputs.slim_tags }}
-          provenance: mode=max
-          sbom: true
-          labels: |
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=${{ steps.settings.outputs.version }}-slim
-            org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.title=${{ env.IMAGE_NAME }}
-            org.opencontainers.image.description=Self-hosted GitHub Actions runner (Ubuntu 24.04), slim: no Docker CLI or build-essential
-            org.opencontainers.image.licenses=MIT
-          cache-from: type=gha,scope=release-slim
-          cache-to: type=gha,mode=max,scope=release-slim
+          cache-from: type=gha,scope=ci-amd64
 
       - name: Install cosign
         if: steps.settings.outputs.dry_run != 'true'
@@ -276,13 +252,11 @@ jobs:
         if: steps.settings.outputs.dry_run != 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-          SLIM_DIGEST: ${{ steps.build_slim.outputs.digest }}
           IMAGES: ${{ steps.tags.outputs.images }}
         run: |
           while read -r image; do
             [[ -n "${image}" ]] || continue
             cosign sign --yes "${image}@${DIGEST}"
-            cosign sign --yes "${image}@${SLIM_DIGEST}"
           done <<<"${IMAGES}"
 
       - name: Sync README to Docker Hub
@@ -295,32 +269,24 @@ jobs:
           readme-filepath: ./README.md
           # Rewrite relative links (./DEPLOYMENT.md, #security) to absolute GitHub URLs.
           enable-url-completion: true
-          short-description: Ephemeral self-hosted GitHub Actions runner (Ubuntu 24.04, amd64/arm64)
+          short-description: Ephemeral self-hosted GitHub Actions runner (Ubuntu 24.04, amd64)
 
       # ---- GitHub Release ------------------------------------------------------
       - name: Create GitHub Release
         if: steps.settings.outputs.dry_run != 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-          SLIM_DIGEST: ${{ steps.build_slim.outputs.digest }}
           TAGS: ${{ steps.tags.outputs.tags }}
-          SLIM_TAGS: ${{ steps.tags.outputs.slim_tags }}
           RUNNER_VERSION: ${{ steps.dockerfile.outputs.runner_version }}
         run: |
           {
             echo "**actions/runner:** [${RUNNER_VERSION}](https://github.com/actions/runner/releases/tag/v${RUNNER_VERSION})"
             echo "**Platforms:** ${PLATFORMS}"
-            echo "**Digest (full):** \`${DIGEST}\`"
-            echo "**Digest (slim):** \`${SLIM_DIGEST}\`"
+            echo "**Digest:** \`${DIGEST}\`"
             echo
             echo "### Images"
-            echo "Full (Docker CLI, build-essential):"
             echo '```'
             echo "${TAGS}"
-            echo '```'
-            echo "Slim (no Docker CLI, no build-essential):"
-            echo '```'
-            echo "${SLIM_TAGS}"
             echo '```'
             echo
             echo "### Verify the signature"
@@ -343,6 +309,29 @@ jobs:
             args+=(--latest=false)
           fi
           gh release create "v${VERSION}" "${args[@]}"
+
+      # ---- Flavour branch --------------------------------------------------------
+      - name: Update the ubuntu-24.04 branch
+        # ubuntu-24.04 holds the stable releases of this flavour (the golden
+        # image): it points to the newest stable release's commit. Pre-releases
+        # and releases not marked latest leave it alone; it only moves forward
+        # (a non-fast-forward update fails the step instead of rewriting it).
+        if: >-
+          steps.settings.outputs.dry_run != 'true' &&
+          steps.settings.outputs.mark_latest == 'true' &&
+          !contains(steps.settings.outputs.version, '-')
+        env:
+          FLAVOUR_BRANCH: ubuntu-24.04
+        run: |
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${FLAVOUR_BRANCH}" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/heads/${FLAVOUR_BRANCH}" \
+              -f sha="${GITHUB_SHA}" -F force=false >/dev/null
+            echo "${FLAVOUR_BRANCH} moved to v${VERSION} (${GITHUB_SHA})"
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref="refs/heads/${FLAVOUR_BRANCH}" -f sha="${GITHUB_SHA}" >/dev/null
+            echo "${FLAVOUR_BRANCH} created at v${VERSION} (${GITHUB_SHA})"
+          fi
 
       # ---- Back-merge ------------------------------------------------------------
       - name: Open back-merge PR (main → develop)
@@ -370,9 +359,7 @@ jobs:
       - name: Summary
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-          SLIM_DIGEST: ${{ steps.build_slim.outputs.digest }}
           TAGS: ${{ steps.tags.outputs.tags }}
-          SLIM_TAGS: ${{ steps.tags.outputs.slim_tags }}
           RUNNER_VERSION: ${{ steps.dockerfile.outputs.runner_version }}
         run: |
           {
@@ -384,12 +371,10 @@ jobs:
             echo ""
             echo "**Runner**: ${RUNNER_VERSION}"
             echo "**Platforms**: ${PLATFORMS}"
-            echo "**Digest (full)**: \`${DIGEST}\`"
-            echo "**Digest (slim)**: \`${SLIM_DIGEST}\`"
+            echo "**Digest**: \`${DIGEST}\`"
             echo ""
             echo "**Tags:**"
             echo '```'
             echo "${TAGS}"
-            echo "${SLIM_TAGS}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

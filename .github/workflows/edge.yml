@@ -1,9 +1,9 @@
 name: Edge image
 
-# Publishes ghcr.io/parthsanepara/github-action-runner:edge (and :sha-<short>),
-# plus :edge-slim and :sha-<short>-slim for the slim variant,
-# from develop, so changes can be tried before a release. Runs only after CI
-# passed on a push to develop. Never touches :latest or the version tags.
+# Publishes ghcr.io/parthsanepara/github-action-runner:ubuntu-24.04-edge
+# (+ :edge, a deprecated alias) and :sha-<short> from develop, so changes can
+# be tried before a release. Runs only after CI passed on a push to develop. Never
+# touches :ubuntu-24.04, :latest or the version tags.
 on:
   workflow_run:
     workflows: [CI]
@@ -24,18 +24,14 @@ env:
 jobs:
   edge:
     if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
-    strategy:
-      matrix:
-        variant: [full, slim]
-    name: edge (${{ matrix.variant }})
-    runs-on: ubuntu-latest
+    name: edge
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write   # push to ghcr.io
       id-token: write   # keyless cosign signing (Sigstore OIDC)
     env:
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-      SUFFIX: ${{ matrix.variant == 'slim' && '-slim' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,13 +42,24 @@ jobs:
         run: |
           {
             echo "tags<<EOF"
-            echo "${IMAGE}:edge${SUFFIX}"
-            echo "${IMAGE}:sha-${HEAD_SHA:0:7}${SUFFIX}"
+            # :ubuntu-24.04-edge (+ :edge, a deprecated alias) and :sha-<short>
+            echo "${IMAGE}:ubuntu-24.04-edge"
+            echo "${IMAGE}:edge"
+            echo "${IMAGE}:sha-${HEAD_SHA:0:7}"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - name: Free disk space
+        # Stopgap until the builder runner (#38): the image and its BuildKit
+        # copy no longer fit the hosted runner's free disk. Remove the
+        # runner's own preinstalled toolchains, which this job doesn't use.
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell \
+            /usr/local/share/chromium /opt/microsoft /opt/google /usr/local/julia*
+          sudo docker image prune -af >/dev/null
+          df -h /
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -69,21 +76,22 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64
           push: true
-          build-args: VARIANT=${{ matrix.variant }}
+          build-args: IMAGE_VERSION=edge-${{ env.HEAD_SHA }}
           tags: ${{ steps.tags.outputs.tags }}
           provenance: mode=max
           sbom: true
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=edge${{ env.SUFFIX }}
+            org.opencontainers.image.version=ubuntu-24.04-edge
             org.opencontainers.image.revision=${{ github.event.workflow_run.head_sha }}
             org.opencontainers.image.title=github-action-runner
             org.opencontainers.image.description=Self-hosted GitHub Actions runner (Ubuntu 24.04), development build from develop
             org.opencontainers.image.licenses=MIT
-          cache-from: type=gha,scope=edge-${{ matrix.variant }}
-          cache-to: type=gha,mode=max,scope=edge-${{ matrix.variant }}
+          # CI just built this commit: reuse its cache, write none (a second
+          # copy of the same layers only fills the repo's 10 GB cache).
+          cache-from: type=gha,scope=ci-amd64
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -99,7 +107,7 @@ jobs:
           TAGS: ${{ steps.tags.outputs.tags }}
         run: |
           {
-            echo "### Edge image (${{ matrix.variant }}) from \`${HEAD_SHA:0:7}\`"
+            echo "### Edge image from \`${HEAD_SHA:0:7}\`"
             echo "**Digest**: \`${DIGEST}\`"
             echo '```'
             echo "${TAGS}"

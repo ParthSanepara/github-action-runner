@@ -1,0 +1,94 @@
+name: Cache cleanup
+
+# Keeps the repository's GitHub Actions cache (10 GB limit) for what builds
+# can still use. CI is the only workflow that writes image layers
+# (scope ci-amd64); this deletes the rest:
+#   - a closed PR's caches (refs/pull/<n>/merge: only that PR could use them);
+#   - after CI passes on a push to develop, develop's caches that build did
+#     not touch (layers of older builds);
+#   - daily: caches of closed PRs and deleted branches the events above
+#     missed, and any cache not used for MAX_AGE_DAYS.
+on:
+  pull_request:
+    types: [closed]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [develop]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cache-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write        # delete caches
+      pull-requests: read   # check whether a PR is closed
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      MAX_AGE_DAYS: "7"
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      # A develop cache last used before the CI run started is from an older
+      # build: the run restores every layer it needs, which updates
+      # last_accessed_at (60 s of slack for clock skew). Builds can be minutes
+      # apart, so a longer grace keeps the stale layers.
+      RUN_STARTED_AT: ${{ github.event.workflow_run.run_started_at }}
+    steps:
+      - name: Delete stale caches
+        run: |
+          set -euo pipefail
+          now=$(date -u +%s)
+          gh cache list --limit 1000 --json id,ref,key,sizeInBytes,lastAccessedAt > caches.json
+          echo "Before: $(jq length caches.json) caches, $(jq '[.[].sizeInBytes] | add // 0 | . / 1e9 * 100 | floor / 100' caches.json) GB"
+
+          : > delete.txt
+          case "${GITHUB_EVENT_NAME}" in
+            pull_request)
+              jq -r --arg ref "refs/pull/${PR_NUMBER}/merge" '.[] | select(.ref == $ref) | .id' caches.json >> delete.txt
+              ;;
+            workflow_run)
+              cutoff=$(( $(date -u -d "${RUN_STARTED_AT}" +%s) - 60 ))
+              jq -r --argjson cutoff "${cutoff}" '.[] | select(.ref == "refs/heads/develop")
+                | select((.lastAccessedAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) < $cutoff) | .id' caches.json >> delete.txt
+              ;;
+            *)
+              # Not used for MAX_AGE_DAYS, on any ref.
+              jq -r --argjson cutoff "$(( now - MAX_AGE_DAYS * 86400 ))" '.[]
+                | select((.lastAccessedAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) < $cutoff) | .id' caches.json >> delete.txt
+              # Closed PRs and deleted branches. Only a definite answer counts:
+              # an API error stops the job (set -e) instead of deleting.
+              branches=$(gh api "repos/${GH_REPO}/branches" --paginate -q '.[].name')
+              for ref in $(jq -r '[.[].ref] | unique | .[]' caches.json); do
+                gone=false
+                if [[ "${ref}" =~ ^refs/pull/([0-9]+)/merge$ ]]; then
+                  state=$(gh api "repos/${GH_REPO}/pulls/${BASH_REMATCH[1]}" -q .state)
+                  [[ "${state}" == closed ]] && gone=true
+                elif [[ "${ref}" == refs/heads/* ]]; then
+                  grep -qxF "${ref#refs/heads/}" <<<"${branches}" || gone=true
+                fi
+                if [[ "${gone}" == true ]]; then
+                  jq -r --arg ref "${ref}" '.[] | select(.ref == $ref) | .id' caches.json >> delete.txt
+                fi
+              done
+              ;;
+          esac
+
+          sort -u delete.txt -o delete.txt
+          freed=$(jq --rawfile ids delete.txt '($ids | split("\n") | map(select(length > 0) | tonumber)) as $d
+            | [.[] | select(.id as $i | $d | index($i)) | .sizeInBytes] | add // 0 | . / 1e9 * 100 | floor / 100' caches.json)
+          echo "Deleting $(grep -c . delete.txt || true) caches (${freed} GB)"
+          while read -r id; do
+            [[ -n "${id}" ]] && gh cache delete "${id}"
+          done < delete.txt
+          echo "After: $(gh cache list --limit 1000 --json sizeInBytes -q '[.[].sizeInBytes] | add // 0 | . / 1e9 * 100 | floor / 100') GB" >> "${GITHUB_STEP_SUMMARY}"
+          tail -1 "${GITHUB_STEP_SUMMARY}"

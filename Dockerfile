@@ -2,22 +2,32 @@
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
 ARG RUNNER_VERSION=2.339.0
-# TARGETARCH is provided automatically by `docker buildx` (values: amd64, arm64, ...).
-# Per-arch SHA-256 sums for the runner tarball. Update these when bumping
-# RUNNER_VERSION — published on https://github.com/actions/runner/releases
+# The image is amd64 (x86_64) only: arm64 was dropped (#38).
+# SHA-256 of the x64 runner tarball. Update it when bumping RUNNER_VERSION —
+# published on https://github.com/actions/runner/releases
 ARG RUNNER_SHA256_AMD64=f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599
-ARG RUNNER_SHA256_ARM64=e129f0ffb318df105d5bfe077981e1e064fda500be5e9f115574f490d0e21429
-# No default on purpose: a default value overrides the one BuildKit sets per
-# platform, and arm64 images would get the x64 runner (#20).
+# Set by BuildKit. No default on purpose: a default would hide a build for
+# another platform, which must fail instead (#20).
 ARG TARGETARCH
-# Image variant: full (default) = everything; slim = no Docker CLI and no
-# build-essential (smaller and faster to pull). Released as :X.Y.Z and :X.Y.Z-slim.
-ARG VARIANT=full
 
+# Environment as on GitHub-hosted runners (#38): a UTF-8 locale, ImageOS (read
+# by setup-* actions), the tool cache at /opt/hostedtoolcache (setup-ruby's
+# prebuilt Rubies embed that path; the directory is created, owned by runner,
+# with the user below), ~/.local/bin and pipx's /opt/pipx_bin on PATH, nvm in
+# ~/.nvm, and Bazelisk's fallback Bazel version (hosted pins it at build time).
 ENV DEBIAN_FRONTEND=noninteractive \
     RUNNER_ALLOW_RUNASROOT=0 \
     RUNNER_VERSION=${RUNNER_VERSION} \
-    IMAGE_VARIANT=${VARIANT}
+    LANG=C.UTF-8 \
+    ACCEPT_EULA=Y \
+    ImageOS=ubuntu24 \
+    AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache \
+    RUNNER_TOOL_CACHE=/opt/hostedtoolcache \
+    PIPX_HOME=/opt/pipx \
+    PIPX_BIN_DIR=/opt/pipx_bin \
+    NVM_DIR=/home/runner/.nvm \
+    USE_BAZEL_FALLBACK_VERSION=silent:9.3.3 \
+    PATH=/home/runner/.local/bin:/opt/pipx_bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -26,16 +36,10 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # than relying on installdependencies.sh to pick the right version.
 # `apt-get upgrade` pulls in security fixes released after the base image
 # was built (the release scan fails on fixable OS vulnerabilities).
-# build-essential is left out of the slim variant (${extra} splits on purpose).
-# hadolint ignore=DL3008,SC2086
-RUN case "${VARIANT}" in \
-        full) extra="build-essential" ;; \
-        slim) extra="" ;; \
-        *)    echo "VARIANT must be full or slim (got ${VARIANT})" >&2; exit 1 ;; \
-    esac \
-    && apt-get update && apt-get upgrade -y --no-install-recommends \
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
-        ${extra} \
+        build-essential \
         ca-certificates \
         curl \
         git \
@@ -58,10 +62,10 @@ RUN case "${VARIANT}" in \
 # *stable* apt channels for Ubuntu 24.04 (noble). The signing keys are checked
 # against their published fingerprints; a rotated key fails the build
 # loudly instead of being trusted silently. There is no Docker daemon in
-# the image: see DOCKER_MODE in entrypoint.sh. The slim variant gets gh only.
+# the image: see DOCKER_MODE in entrypoint.sh.
 ARG DOCKER_GPG_FINGERPRINT=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 ARG GH_CLI_GPG_FINGERPRINT=2C6106201985B60E6C7AC87323F3D4EA75716059
-# hadolint ignore=DL3008,SC2086
+# hadolint ignore=DL3008
 RUN install -m 0755 -d /etc/apt/keyrings \
     && curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc \
     && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
@@ -77,25 +81,104 @@ RUN install -m 0755 -d /etc/apt/keyrings \
         > /etc/apt/sources.list.d/docker.list \
     && echo "deb [arch=${arch} signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
         > /etc/apt/sources.list.d/github-cli.list \
-    && docker_pkgs="" \
-    && if [ "${VARIANT}" = full ]; then docker_pkgs="docker-ce-cli docker-buildx-plugin docker-compose-plugin"; \
-       else rm /etc/apt/sources.list.d/docker.list /etc/apt/keyrings/docker.asc; fi \
     && apt-get update \
-    && apt-get install -y --no-install-recommends ${docker_pkgs} gh \
+    && apt-get install -y --no-install-recommends \
+        docker-ce-cli docker-buildx-plugin docker-compose-plugin gh \
     && rm -rf /var/lib/apt/lists/*
 
-# Non-root user the runner executes as. Passwordless sudo is granted (or not)
-# at container start by entrypoint.sh, according to RUNNER_SUDO.
-RUN useradd -m -s /bin/bash runner
+# ---------------------------------------------------------------------------
+# Golden image layer groups (#38). The scripts and the tool list live in
+# images/ (adapted from actions/runner-images, toolset.json pinned to an
+# upstream release); they are bind-mounted for the build, not copied into the
+# image. One RUN per group, so a change rebuilds only its group and the ones
+# after it.
+# ---------------------------------------------------------------------------
 
-# Install the GitHub Actions runner.
-# Map Docker's TARGETARCH (amd64/arm64) → actions/runner naming (x64/arm64)
-# and pick the matching checksum.
+# G1: the hosted image's apt packages, Git (git-core PPA) + git-ftp + Git LFS,
+# zstd, yq, apt settings and locales.
+RUN --mount=type=bind,source=images,target=/imagegeneration \
+    for script in configure-apt install-apt-packages install-git install-git-lfs \
+                  install-zstd install-yq configure-system; do \
+        echo "=== ${script}"; \
+        bash "/imagegeneration/scripts/build/${script}.sh" || exit 1; \
+    done \
+    && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/*
+
+# G2: compilers and build tools: g++ and gfortran 12/13/14, Clang/LLVM 16/17/18
+# (18 is the default `clang`), CMake (Kitware installer), Ninja.
+RUN --mount=type=bind,source=images,target=/imagegeneration \
+    apt-get update \
+    && for script in install-compilers install-clang install-cmake install-ninja; do \
+        echo "=== ${script}"; \
+        bash "/imagegeneration/scripts/build/${script}.sh" || exit 1; \
+    done \
+    && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/*
+
+# Non-root user the runner executes as (uid 1001: Ubuntu 24.04 has `ubuntu`
+# at 1000). Created before the runtime groups so each one can hand its
+# runner-owned directories to it in the same layer: a chown in a later layer
+# would copy every file again. Passwordless sudo is granted (or not) at
+# container start by entrypoint.sh, according to RUNNER_SUDO.
+RUN useradd -m -s /bin/bash -u 1001 runner \
+    && install -d -o runner -g runner -m 0775 /opt/hostedtoolcache /opt/pipx /opt/pipx_bin
+
+# G3a: runtimes: Node.js 22 + the hosted npm tools and Bazelisk, nvm, Python
+# 3.12 + pipx (yamllint, ansible), Ruby 3.2 + fastlane. Versions and hashes
+# come from images/toolset.json and the lock files in images/locks/.
+RUN --mount=type=bind,source=images,target=/imagegeneration \
+    apt-get update \
+    && for script in install-nodejs install-nvm install-python install-pipx-packages install-ruby; do \
+        echo "=== ${script}"; \
+        bash "/imagegeneration/scripts/build/${script}.sh" || exit 1; \
+    done \
+    && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /root/.npm /root/.cache
+
+# G3b: Java: Temurin 8/11/17/21/25 (default 17; also in the tool cache for
+# setup-java), Ant, Maven, Gradle, Kotlin. The variables are hosted's; the
+# install script fails if GRADLE_HOME doesn't match the pinned Gradle.
+ENV JAVA_HOME=/usr/lib/jvm/temurin-17-jdk-amd64 \
+    JAVA_HOME_8_X64=/usr/lib/jvm/temurin-8-jdk-amd64 \
+    JAVA_HOME_11_X64=/usr/lib/jvm/temurin-11-jdk-amd64 \
+    JAVA_HOME_17_X64=/usr/lib/jvm/temurin-17-jdk-amd64 \
+    JAVA_HOME_21_X64=/usr/lib/jvm/temurin-21-jdk-amd64 \
+    JAVA_HOME_25_X64=/usr/lib/jvm/temurin-25-jdk-amd64 \
+    ANT_HOME=/usr/share/ant \
+    GRADLE_HOME=/usr/share/gradle-9.9.3
+RUN --mount=type=bind,source=images,target=/imagegeneration \
+    apt-get update \
+    && for script in install-java-tools install-kotlin; do \
+        echo "=== ${script}"; \
+        bash "/imagegeneration/scripts/build/${script}.sh" || exit 1; \
+    done \
+    && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /root/.gradle /root/.m2
+
+# G3c: PHP 8.3 (noble) + extensions, Composer, PHPUnit; Rust (rustup, stable
+# pinned, rustfmt + clippy) in /usr/share/rust, owned by runner so jobs can
+# add toolchains; PowerShell 7.6 + Pester, PSScriptAnalyzer, Microsoft.Graph.
+# PATH as on hosted: cargo and Composer's global bin after pipx.
+ENV RUSTUP_HOME=/usr/share/rust/.rustup \
+    CARGO_HOME=/usr/share/rust/.cargo \
+    PATH=/home/runner/.local/bin:/opt/pipx_bin:/usr/share/rust/.cargo/bin:/home/runner/.config/composer/vendor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+RUN --mount=type=bind,source=images,target=/imagegeneration \
+    apt-get update \
+    && for script in install-php install-rust install-powershell; do \
+        echo "=== ${script}"; \
+        bash "/imagegeneration/scripts/build/${script}.sh" || exit 1; \
+    done \
+    && apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /root/.cache /root/.local/share/powershell
+
+# Jobs' `npm install -g` goes to ~/.local (lib/node_modules, bin on PATH):
+# /usr/local stays root-owned because root's PATH includes /usr/local/bin
+# (hosted makes it world-writable instead). Set after the build steps, which
+# install into /usr/local.
+ENV NPM_CONFIG_PREFIX=/home/runner/.local
+
+# Install the GitHub Actions runner (x64). Any other TARGETARCH fails the
+# build: the image is amd64 only.
 WORKDIR /home/runner
 RUN case "${TARGETARCH}" in \
         amd64) runner_arch="x64";   runner_sha="${RUNNER_SHA256_AMD64}" ;; \
-        arm64) runner_arch="arm64"; runner_sha="${RUNNER_SHA256_ARM64}" ;; \
-        *)     echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+        *)     echo "Unsupported TARGETARCH: ${TARGETARCH} (the image is amd64 only)" >&2; exit 1 ;; \
     esac \
     && curl -fsSL -o runner.tar.gz \
         "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/actions-runner-linux-${runner_arch}-${RUNNER_VERSION}.tar.gz" \
@@ -123,5 +206,10 @@ RUN ln -s docker-job-hook.sh /usr/local/bin/docker-job-started.sh \
 # and between ephemeral jobs (container restart) it is briefly absent.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD pgrep -x Runner.Listener >/dev/null || exit 1
+
+# The image's release version, as on hosted runners (set by the release and
+# edge workflows; last, so a new version doesn't rebuild any layer).
+ARG IMAGE_VERSION=dev
+ENV ImageVersion=${IMAGE_VERSION}
 
 ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/usr/local/bin/entrypoint.sh"]

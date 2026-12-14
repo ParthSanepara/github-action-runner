@@ -98,16 +98,13 @@ The *Runner bump* workflow does this automatically: it opens a PR against `devel
 ```dockerfile
 ARG RUNNER_VERSION=2.334.0
 ARG RUNNER_SHA256_AMD64=<sha256 of actions-runner-linux-x64-<version>.tar.gz>
-ARG RUNNER_SHA256_ARM64=<sha256 of actions-runner-linux-arm64-<version>.tar.gz>
 ```
 
-Both checksums are listed on https://github.com/actions/runner/releases, or compute them:
+The checksum is listed on https://github.com/actions/runner/releases, or compute it:
 
 ```bash
-V=2.334.0; for a in x64 arm64; do
-  printf '%s  ' "$a"
-  curl -fsSL "https://github.com/actions/runner/releases/download/v$V/actions-runner-linux-$a-$V.tar.gz" | sha256sum
-done
+V=2.334.0
+curl -fsSL "https://github.com/actions/runner/releases/download/v$V/actions-runner-linux-x64-$V.tar.gz" | sha256sum
 ```
 
 Check the release notes for new system dependencies, then rebuild:
