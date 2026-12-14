@@ -201,6 +201,18 @@ pwsh_v="$(jq -r .pins.powershell.version "${toolset}")"
 read -r -a ps_modules <<<"$(jq -r '.pins.powershell_modules as $p | .powershellModules[] | "\(.name)=\((.versions // [])[0] // $p[.name])"' "${toolset}" | tr '\n' ' ')"
 check "G3c: PowerShell ${pwsh_v} with ${ps_modules[*]}" \
     quiet run_in -u runner "${IMAGE}" bash -c 'set -e; pwsh --version | grep -qx "PowerShell $1"; shift; for m in "$@"; do pwsh -NoProfile -Command "if (-not (Get-Module -ListAvailable -Name ${m%%=*} | Where-Object Version -eq ${m#*=})) { exit 1 }" || { echo "missing: $m"; exit 1; }; done' _ "${pwsh_v}" "${ps_modules[@]}"
+# Golden image group G3d: .NET.
+dotnet_sdks="$(jq -r '.pins.dotnet_sdks | keys[]' "${toolset}" | sort -V | tr '\n' ' ')"
+nbgv_v="$(jq -r .pins.dotnet_tools.nbgv.version "${toolset}")"
+# shellcheck disable=SC2016  # expands inside the container
+check "G3d: .NET SDKs exactly ${dotnet_sdks}" \
+    quiet run_in -u runner "${IMAGE}" bash -c '[ "$(dotnet --list-sdks | cut -d" " -f1 | sort -V | tr "\n" " ")" = "$1" ]' _ "${dotnet_sdks}"
+# shellcheck disable=SC2016  # expands inside the container
+check "G3d: dotnet builds and runs a console app as runner (newest SDK); DOTNET_* env as hosted" \
+    quiet run_in -u runner "${IMAGE}" bash -c 'set -e; [ "$DOTNET_NOLOGO" = 1 ] && [ "$DOTNET_MULTILEVEL_LOOKUP" = 0 ]; export DOTNET_CLI_TELEMETRY_OPTOUT=1; d=$(mktemp -d); cd "$d"; dotnet new console -o app >/dev/null; cd app; [ "$(dotnet run)" = "Hello, World!" ]'
+# shellcheck disable=SC2016  # expands inside the container
+check "G3d: nbgv ${nbgv_v} on PATH from ~/.dotnet/tools, owned by runner" \
+    quiet run_in -u runner "${IMAGE}" bash -c '[ "$(command -v nbgv)" = /home/runner/.dotnet/tools/nbgv ] && nbgv --version | grep -q "^$1+" && [ -O /home/runner/.dotnet/tools ]' _ "${nbgv_v}"
 # shellcheck disable=SC2016  # expands inside the container
 check "runner owns ~/.nvm, PIPX_HOME and the tool cache (set in the install layers)" \
     quiet run_in -u runner "${IMAGE}" sh -c '[ "$(id -u)" = 1001 ] && [ -O "$NVM_DIR" ] && [ -O "$PIPX_HOME/venvs" ] && [ -O /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk ]'
