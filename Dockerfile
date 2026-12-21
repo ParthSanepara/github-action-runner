@@ -15,11 +15,11 @@ RUN --mount=type=bind,source=images,target=/src \
 
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
-ARG RUNNER_VERSION=2.339.0
+ARG RUNNER_VERSION=2.339.1
 # The image is amd64 (x86_64) only: arm64 was dropped (#38).
 # SHA-256 of the x64 runner tarball. Update it when bumping RUNNER_VERSION —
 # published on https://github.com/actions/runner/releases
-ARG RUNNER_SHA256_AMD64=f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599
+ARG RUNNER_SHA256_AMD64=54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f
 # Set by BuildKit. No default on purpose: a default would hide a build for
 # another platform, which must fail instead (#20).
 ARG TARGETARCH
